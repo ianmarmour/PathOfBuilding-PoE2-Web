@@ -75,15 +75,28 @@ function headerBlock(status, statusText, headers) {
 	return text + '\r\n';
 }
 
-function requestInit(req) {
+// Headers pages cannot set: the CORS proxy (tools/cors-proxy.js) takes
+// them as X-Pob-<name>
+const PROXY_HEADERS = ['user-agent', 'cookie', 'referer'];
+
+function requestInit(req, viaProxy) {
 	const headers = new Headers();
+	const add = (name, value) => {
+		if (viaProxy && PROXY_HEADERS.includes(name.toLowerCase())) {
+			name = 'X-Pob-' + name;
+		}
+		try {
+			headers.append(name, value);
+		} catch { /* a header the browser does not let pages set */ }
+	};
 	for (const line of (req.headers || '').split('\n')) {
 		const i = line.indexOf(':');
 		if (i > 0) {
-			try {
-				headers.append(line.slice(0, i).trim(), line.slice(i + 1).trim());
-			} catch { /* a header the browser does not let pages set */ }
+			add(line.slice(0, i).trim(), line.slice(i + 1).trim());
 		}
+	}
+	if (req.userAgent && viaProxy && !headers.has('X-Pob-User-Agent')) {
+		add('User-Agent', req.userAgent);
 	}
 	return {
 		method: req.method,
@@ -127,7 +140,7 @@ async function runRequest(req) {
 			return;
 		}
 		try {
-			res = await fetch(alt, requestInit(req));
+			res = await fetch(alt, requestInit(req, true));
 		} catch (e2) {
 			req.error = String(e2 && e2.message || e2);
 			req.state = -1;
@@ -143,7 +156,7 @@ async function runRequest(req) {
 	}
 	req.status = res.status;
 	req.headers = headerBlock(res.status, res.statusText, res.headers);
-	req.finalURL = res.redirected ? res.url : req.url;
+	req.finalURL = res.headers.get('X-Pob-Final-Url') || (res.redirected ? res.url : req.url);
 	req.state = 1;
 }
 
@@ -156,11 +169,11 @@ function runRequestSync(req) {
 		req.state = -1;
 		return;
 	}
-	const attempt = (target) => {
+	const attempt = (target, viaProxy) => {
 		const xhr = new XMLHttpRequest();
 		xhr.open(req.method, target, false);
 		xhr.responseType = 'arraybuffer';
-		const init = requestInit(req);
+		const init = requestInit(req, viaProxy);
 		for (const [name, value] of init.headers) {
 			try {
 				xhr.setRequestHeader(name, value);
@@ -178,7 +191,7 @@ function runRequestSync(req) {
 			if (!alt) {
 				throw e;
 			}
-			xhr = attempt(alt);
+			xhr = attempt(alt, true);
 		} catch (e2) {
 			req.error = String(e2 && e2.message || e2);
 			req.state = -1;
@@ -195,7 +208,8 @@ function runRequestSync(req) {
 		}
 	}
 	req.headers = headerBlock(xhr.status, xhr.statusText, headers);
-	req.finalURL = xhr.responseURL && xhr.responseURL !== url ? xhr.responseURL : req.url;
+	req.finalURL = xhr.getResponseHeader('X-Pob-Final-Url') ||
+		(xhr.responseURL && xhr.responseURL !== url ? xhr.responseURL : req.url);
 	req.state = 1;
 }
 

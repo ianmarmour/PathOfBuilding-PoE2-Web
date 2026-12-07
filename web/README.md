@@ -48,6 +48,24 @@ the browser console), `?timing` (startup milestones, and frame rate and
 frame times every 2 s), `?norender` (skip the GPU work, to tell script time
 from rendering time).
 
+## Network access
+
+The program's requests (build import and sharing sites, trade,
+pathofexile.com) go out with `fetch`, so the browser's cross-origin rules
+apply, which the desktop application does not have. A request the browser
+refuses is repeated through a CORS proxy when the deployment names one in
+`config.json`, next to `index.html`:
+
+    { "corsProxy": "https://proxy.example.com/?url={url}" }
+
+`tools/cors-proxy.js` is such a proxy, for Cloudflare Workers, Deno Deploy
+or Bun. It only forwards to the hosts Path of Building contacts.
+
+Logging in to a Path of Exile account (character import) cannot work in a
+browser: the desktop application receives the login's redirect on a local
+port (`src/LaunchServer.lua`), which pathofexile.com only allows for its
+desktop client.
+
 ## Tests
 
     make -C web/tests
