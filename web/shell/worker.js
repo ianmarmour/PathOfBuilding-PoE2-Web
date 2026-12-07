@@ -37,6 +37,7 @@ let renderer = null;
 let loader = null;
 let index = null;              // files.json
 let started = false;
+let imagesShown = false;       // ?timing: all images requested so far are shown
 let exited = false;
 let canvas = null;
 let win = { cssW: 1280, cssH: 720, fbW: 1280, fbH: 720, dpr: 1 };
@@ -614,7 +615,8 @@ function frameStats(now, f0, f1, f2) {
 		const n = st.frames;
 		console.log(`[timing] ${n} frames (${st.drawn} drawn), ${(1000 * n / (now - st.start)).toFixed(1)} fps; ` +
 			`work avg ${(st.work / n).toFixed(1)} ms (OnFrame ${(st.lua / n).toFixed(1)} ms), max ${st.maxWork.toFixed(1)} ms; ` +
-			`uploads avg ${(st.uploads / n).toFixed(1)} ms; max interval ${st.maxInterval.toFixed(1)} ms`);
+			`uploads avg ${(st.uploads / n).toFixed(1)} ms; max interval ${st.maxInterval.toFixed(1)} ms; ` +
+			`images loading ${loader.pending}, uploading ${renderer.uploadQueue.length}`);
 		Object.assign(st, { start: now, frames: 0, work: 0, maxWork: 0, uploads: 0, lua: 0, drawn: 0, maxInterval: 0 });
 	}
 }
@@ -637,6 +639,10 @@ function frame(now) {
 	const r = Module._pobweb_frame();
 	if (params.timing !== undefined) {
 		frameStats(now, f0, f1, performance.now());
+		if (started && !imagesShown && loader.pending === 0 && renderer.uploadQueue.length === 0) {
+			imagesShown = true;
+			timing('images loaded and uploaded');
+		}
 	}
 	if (fsDirty) {
 		fsDirty = false;
@@ -649,6 +655,7 @@ function frame(now) {
 	if (!started) {
 		started = true;
 		timing('first frame done');
+		recordStartupImages();
 		post({ type: 'ready' });
 	}
 	sleepUntil = (r === 1 || r === 2) ? now + 100 : 0;
@@ -759,12 +766,100 @@ async function loadConfig() {
 	return {};
 }
 
+/*
+ * The images the program asked for first in the previous session, as
+ * [path, flags]: kept in IndexedDB (a cache, apart from the user's files)
+ * to fetch and decode them while the program starts.
+ */
+const STARTUP_DB = 'pobweb-cache';
+const STARTUP_KEY = 'startup-images';
+const RECORD_TIME = 10000;     // ms after the first frame
+
+function cacheDB() {
+	return new Promise((resolve, reject) => {
+		const req = indexedDB.open(STARTUP_DB, 1);
+		req.onupgradeneeded = () => req.result.createObjectStore('kv');
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => reject(req.error);
+	});
+}
+
+async function loadStartupImages() {
+	try {
+		const db = await cacheDB();
+		return await new Promise((resolve) => {
+			const req = db.transaction('kv').objectStore('kv').get(STARTUP_KEY);
+			req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+			req.onerror = () => resolve([]);
+		});
+	} catch {
+		return [];
+	}
+}
+
+async function saveStartupImages(list) {
+	try {
+		const db = await cacheDB();
+		db.transaction('kv', 'readwrite').objectStore('kv').put(list, STARTUP_KEY);
+	} catch { /* only an optimization */ }
+}
+
+function recordStartupImages() {
+	setTimeout(() => {
+		const seen = new Set();
+		const list = [];
+		for (const [path, flags] of loader.takeRecord() || []) {
+			const key = `${flags}|${path}`;
+			const name = appName(path);
+			if (!seen.has(key) && name !== null && name in index.lazy) {
+				seen.add(key);
+				list.push([path, flags]);
+			}
+		}
+		loader.dropPrefetched();
+		saveStartupImages(list);
+	}, RECORD_TIME);
+}
+
 async function init(msg) {
 	canvas = msg.canvas;
 	params = msg.params || {};
 	win = { cssW: msg.cssW, cssH: msg.cssH, fbW: msg.fbW, fbH: msg.fbH, dpr: msg.dpr };
 	focus = { visible: msg.visible, active: msg.active, cursorOver: false };
 	status('Starting...');
+
+	// The renderer and decode workers start while the program downloads
+	renderer = new Renderer(canvas, () => {
+		if (Module) {
+			Module._pobweb_invalidate();
+			wake();
+		}
+	});
+	loader = new TextureLoader({
+		renderer,
+		workers: Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 2)),
+		source(path) {
+			const name = appName(path);
+			if (name !== null && name in index.lazy && lazyNode(`${APP}/${name}`)) {
+				return { url: lazyURL(name) };
+			}
+			try {
+				const data = Module.FS.readFile(path);
+				return { bytes: data };
+			} catch {
+				return null;
+			}
+		},
+		onEvent(id, st, width, height, layers, error) {
+			Module._pobweb_tex_event(id, st, width, height, layers, error);
+			if (st === TEX_DONE) {
+				wake();
+			}
+		},
+	});
+	renderer.onReload = (id, path, flags) => loader.load(id, path, flags, 0x7FFFFFFF);
+	loader.record();
+	const startupImages = loadStartupImages();
 
 	const [cfg, idx] = await Promise.all([
 		loadConfig(),
@@ -777,6 +872,15 @@ async function init(msg) {
 	]);
 	config = cfg;
 	index = idx;
+	startupImages.then((list) => {
+		for (const [path, flags] of list) {
+			const name = appName(path);
+			if (name !== null && name in index.lazy) {
+				loader.prefetch(path, flags, lazyURL(name));
+			}
+		}
+		timing(`prefetching ${list.length} images`);
+	});
 
 	const modulePromise = createPob({
 		pob: platform,
@@ -798,34 +902,6 @@ async function init(msg) {
 	await syncfs(true);
 	FS.mkdirTree(USER_DOCS);
 	timing('user files loaded');
-
-	renderer = new Renderer(canvas, () => {
-		Module._pobweb_invalidate();
-		wake();
-	});
-	loader = new TextureLoader({
-		renderer,
-		workers: Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 2)),
-		source(path) {
-			const name = appName(path);
-			if (name !== null && name in index.lazy && lazyNode(`${APP}/${name}`)) {
-				return { url: lazyURL(name) };
-			}
-			try {
-				const data = FS.readFile(path);
-				return { bytes: data };
-			} catch {
-				return null;
-			}
-		},
-		onEvent(id, st, width, height, layers, error) {
-			Module._pobweb_tex_event(id, st, width, height, layers, error);
-			if (st === TEX_DONE) {
-				wake();
-			}
-		},
-	});
-	renderer.onReload = (id, path, flags) => loader.load(id, path, flags, 0x7FFFFFFF);
 
 	applyWindow();
 	applyFocus();

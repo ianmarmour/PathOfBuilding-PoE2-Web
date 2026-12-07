@@ -4,8 +4,8 @@
  * (assets/gles/tinted_texture.*, r_main.cpp, r_texture.cpp).
  *
  * Textures are 2D array textures, as in SimpleGraphic. Uploads of large
- * images are split into bands and spread over frames (uploadBudget bytes per
- * frame), so loading the passive tree never causes a long frame.
+ * images are split into bands and spread over frames (about uploadTime ms
+ * per frame), so loading the passive tree never causes a long frame.
  */
 
 const VERTEX_BYTES = 36;
@@ -64,7 +64,9 @@ void main(void) {
 export class Renderer {
 	constructor(canvas, onContextRestored) {
 		this.canvas = canvas;
-		this.uploadBudget = 8 << 20;
+		this.uploadChunk = 2 << 20;    // bytes per upload call at most
+		this.uploadTime = 4;           // ms of uploads per frame
+		this.uploadMax = 64 << 20;     // bytes per frame at most
 		this.textures = new Map();     // id -> { tex, pending upload or null }
 		this.uploadQueue = [];         // textures with pending uploads, in order
 		this.onContextRestored = onContextRestored;
@@ -376,14 +378,20 @@ export class Renderer {
 		if (this.lost) {
 			return;
 		}
-		let budget = this.uploadBudget;
-		while (this.uploadQueue.length && budget > 0) {
+		// As much as fits in uploadTime (at least one chunk): a fast machine
+		// takes in a whole screen of images in a few frames
+		const start = performance.now();
+		let total = 0;
+		while (this.uploadQueue.length && total < this.uploadMax) {
 			const t = this.uploadQueue[0];
 			if (!t.pending) {
 				this.uploadQueue.shift();
 				continue;
 			}
-			budget -= this.uploadStep(t, budget);
+			if (total > 0 && performance.now() - start >= this.uploadTime) {
+				break;
+			}
+			total += this.uploadStep(t, Math.min(this.uploadChunk, this.uploadMax - total));
 			if (!t.pending) {
 				this.uploadQueue.shift();
 			}

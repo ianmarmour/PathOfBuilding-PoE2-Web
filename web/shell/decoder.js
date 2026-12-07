@@ -5,23 +5,42 @@
  * Request:  { id, url | bytes, name, flags, maxDim, bc7, s3tc }
  * Response: { id, error } or { id, format, srgb, width, height, layers,
  *             levels, levelSizes, data (ArrayBuffer, transferred) }
+ *
+ * Every request's download starts when it arrives, so a worker has several
+ * downloads going at once; images are decoded one at a time, in the order
+ * of the requests (the loader sends the most urgent first) among those
+ * already downloaded.
  */
 import createCodec from './codec.mjs';
 
 const codecReady = createCodec();
-const queue = [];
+const queue = [];          // requests in arrival order: { req, bytes, error, done }
 let busy = false;
+let wake = null;           // resolves the wait for a download
 
-async function handle(req) {
-	const codec = await codecReady;
-	let bytes = req.bytes;
-	if (!bytes) {
-		const res = await fetch(req.url);
+function download(item) {
+	const req = item.req;
+	const got = req.bytes ? Promise.resolve(req.bytes) : fetch(req.url).then(async (res) => {
 		if (!res.ok) {
 			throw new Error(`HTTP ${res.status}`);
 		}
-		bytes = new Uint8Array(await res.arrayBuffer());
-	}
+		return new Uint8Array(await res.arrayBuffer());
+	});
+	got.then((bytes) => {
+		item.bytes = bytes;
+	}, (e) => {
+		item.error = e;
+	}).finally(() => {
+		item.done = true;
+		if (wake) {
+			const w = wake;
+			wake = null;
+			w();
+		}
+	});
+}
+
+function decode(codec, req, bytes) {
 	const src = codec._malloc(bytes.length || 1);
 	codec.HEAPU8.set(bytes, src);
 	const name = codec.stringToNewUTF8(req.name);
@@ -60,10 +79,18 @@ async function pump() {
 	}
 	busy = true;
 	while (queue.length) {
-		const req = queue.shift();
+		const i = queue.findIndex((item) => item.done);
+		if (i < 0) {
+			await new Promise((resolve) => { wake = resolve; });
+			continue;
+		}
+		const { req, bytes, error } = queue.splice(i, 1)[0];
 		let out;
 		try {
-			out = await handle(req);
+			if (error) {
+				throw error;
+			}
+			out = decode(await codecReady, req, bytes);
 		} catch (e) {
 			out = { id: req.id, error: String(e && e.message || e) };
 		}
@@ -73,6 +100,8 @@ async function pump() {
 }
 
 self.onmessage = (e) => {
-	queue.push(e.data);
+	const item = { req: e.data, bytes: null, error: null, done: false };
+	queue.push(item);
+	download(item);
 	pump();
 };

@@ -25,7 +25,11 @@ The browser runs the same Lua program as the desktop application, on:
 * Files are laid out as in an installed copy: `/app` holds the program
   (script and runtime path), `/user/Documents` the user's Documents folder.
   The program's files, except images, come in one compressed pack at start;
-  images are fetched when first used, and decoded on another worker.
+  images are fetched when first used, and decoded on other workers, which
+  start with the page and download several images at once. The images the
+  program asked for first in the previous session are remembered (in an
+  IndexedDB cache) and fetched and decoded while the program starts.
+  Uploads to the GPU take a few milliseconds of each frame.
 * User data (builds, settings) is what the desktop version keeps in
   Documents: here it is kept in the browser's IndexedDB, and saved shortly
   after each change.
