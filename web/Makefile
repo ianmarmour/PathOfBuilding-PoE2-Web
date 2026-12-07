@@ -21,12 +21,15 @@ CODEC_SRCS := host/codec.c host/codec_wasm.c $(ZSTD_SRCS)
 HDRS := $(wildcard vm/*.h) $(wildcard host/*.h) vm/luautf8/lutf8lib.c
 
 OPT ?= -O3
-CFLAGS := $(OPT) -std=gnu11 -D_GNU_SOURCE -Wall -Wno-unused-parameter -DZSTD_DISABLE_ASM -DZSTD_MULTITHREAD=0 \
+# link-time optimisation: lets the VM's table lookups inline into the
+# interpreter loop (a few percent of frame time)
+LTO ?= -flto
+CFLAGS := $(OPT) $(LTO) -std=gnu11 -D_GNU_SOURCE -Wall -Wno-unused-parameter -DZSTD_DISABLE_ASM -DZSTD_MULTITHREAD=0 \
 	-DNDEBUG -Ivm -Ihost -Ithird_party/zlib -Ithird_party/zstd -Ithird_party/stb -Ithird_party/bcdec \
 	-fwasm-exceptions -sSUPPORT_LONGJMP=wasm
 
 # LDEXTRA=--profiling-funcs keeps function names for browser profiles
-LDFLAGS := $(OPT) $(LDEXTRA) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm \
+LDFLAGS := $(OPT) $(LTO) $(LDEXTRA) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm \
 	-sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createPob \
 	-sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=4GB \
 	-sSTACK_SIZE=8MB -sFORCE_FILESYSTEM=1 -lidbfs.js \
