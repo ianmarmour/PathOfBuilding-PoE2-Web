@@ -112,13 +112,11 @@ jobs:
     if: needs.merge.outputs.merged == 'true'
     permissions:
       contents: read
-      pages: write
-      id-token: write
     uses: ./.github/workflows/web.yml
     with:
       ref: ${{ needs.merge.outputs.sha }}
       deploy: true
-    secrets: inherit  # the Cloudflare API token, when the site is published there
+    secrets: inherit  # the Cloudflare API token, to publish the site
 
   report:
     # Opens an issue when a sync fails, closes it when one passes again

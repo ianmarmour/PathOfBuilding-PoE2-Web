@@ -49,23 +49,19 @@ server. Images larger than 20 MiB are served in parts (`<name>.part0`, ...;
 some hosts limit the size of a file), which the page fetches at once and
 joins.
 
-The `Web build` workflow publishes it on pushes to the default branch or to
-the branch named in the `PAGES_BRANCH` repository variable, and when run by
-hand (and the upstream sync publishes each merge whose checks pass):
-
-* To **Cloudflare** when the `CLOUDFLARE_ACCOUNT_ID` repository variable is
-  set: a Worker with the site as static assets on the custom domain in
-  `wrangler.toml` (pathofbuilding.dev), with the CORS proxy at `/proxy` on
-  the same origin (`tools/site-worker.js`). This fits Cloudflare's free
-  plan: static asset requests are free and unlimited, and only proxied
-  requests run the Worker (100,000 a day are free). It needs an API token
-  in the `CLOUDFLARE_API_TOKEN` repository secret, made from the "Edit
-  Cloudflare Workers" template with the domain's zone included. By hand:
-  `npx wrangler@4 deploy --config web/wrangler.toml` after writing
-  `{"corsProxy":"/proxy?url={url}"}` to `web/dist/config.json`.
-* Otherwise to **GitHub Pages** (with Pages' source set to "GitHub Actions"
-  in the repository settings). The `github-pages` environment must allow
-  that branch to deploy.
+The `Web build` workflow publishes it to Cloudflare on pushes to the
+default branch or to the branch named in the `DEPLOY_BRANCH` repository
+variable, and when run by hand (and the upstream sync publishes each merge
+whose checks pass): a Worker with the site as static assets on the custom
+domain in `wrangler.toml` (pathofbuilding.dev), with the CORS proxy at
+`/proxy` on the same origin (`tools/site-worker.js`). This fits Cloudflare's
+free plan: static asset requests are free and unlimited, and only proxied
+requests run the Worker (100,000 a day are free). It needs the account ID
+in the `CLOUDFLARE_ACCOUNT_ID` repository variable and an API token in the
+`CLOUDFLARE_API_TOKEN` repository secret, made from the "Edit Cloudflare
+Workers" template with the domain's zone included. By hand:
+`npx wrangler@4 deploy --config web/wrangler.toml` after writing
+`{"corsProxy":"/proxy?url={url}"}` to `web/dist/config.json`.
 
 URL parameters for diagnostics: `?console` (the program's console output in
 the browser console), `?timing` (startup milestones, and frame rate and
@@ -78,8 +74,8 @@ The program's requests (build import and sharing sites, trade,
 pathofexile.com) go out with `fetch`, so the browser's cross-origin rules
 apply, which the desktop application does not have. A request the browser
 refuses is repeated through a CORS proxy when the deployment names one in
-`config.json`, next to `index.html` (on Cloudflare, the deployment has its
-own at `/proxy`, and nothing below needs doing):
+`config.json`, next to `index.html`. The Cloudflare deployment has its own
+at `/proxy`; elsewhere, one is needed:
 
     { "corsProxy": "https://proxy.example.com/?url={url}" }
 
@@ -90,11 +86,10 @@ it on Cloudflare (free plan):
     cd web/tools
     npx wrangler deploy
 
-then set `ALLOWED_ORIGIN` in `wrangler.toml` to the site's origin (for
-example `https://you.github.io`) and deploy again. The `Web build` workflow
-writes `config.json` from the `CORS_PROXY` repository variable (Settings →
-Secrets and variables → Actions → Variables), for example
-`https://pob-cors-proxy.you.workers.dev/?url={url}`.
+then set `ALLOWED_ORIGIN` in `tools/wrangler.toml` to the site's origin
+(for example `https://example.com`), deploy again, and name it in the
+site's `config.json`, for example
+`{"corsProxy": "https://pob-cors-proxy.you.workers.dev/?url={url}"}`.
 
 ### Path of Exile account login (character import)
 
