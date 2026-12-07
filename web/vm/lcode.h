@@ -37,6 +37,7 @@ typedef enum BinOpr {
   OPR_NE, OPR_GT, OPR_GE,
   /* logical operators */
   OPR_AND, OPR_OR,
+  OPR_COAL, OPR_SAR,  /* POBWEB: '??' and '~>>' (not folded) */
   OPR_NOBINOPR
 } BinOpr;
 
@@ -87,12 +88,15 @@ LUAI_FUNC void luaK_patchlist (FuncState *fs, int list, int target);
 LUAI_FUNC void luaK_patchtohere (FuncState *fs, int list);
 LUAI_FUNC void luaK_concat (FuncState *fs, int *l1, int l2);
 LUAI_FUNC int luaK_getlabel (FuncState *fs);
+LUAI_FUNC int luaK_jumpifnil (FuncState *fs, int reg, int ifnil);  /* POBWEB */
 LUAI_FUNC void luaK_prefix (FuncState *fs, UnOpr op, expdesc *v, int line);
 LUAI_FUNC void luaK_infix (FuncState *fs, BinOpr op, expdesc *v);
 LUAI_FUNC void luaK_posfix (FuncState *fs, BinOpr op, expdesc *v1,
                             expdesc *v2, int line);
 LUAI_FUNC void luaK_settablesize (FuncState *fs, int pc,
-                                  int ra, int asize, int hsize);
+                                  int ra, int asize, int hbits);
+LUAI_FUNC void luaK_settabletemplate (FuncState *fs, int pc, int ra, int kidx);
+LUAI_FUNC int luaK_tablek (FuncState *fs, TValue *t);
 LUAI_FUNC void luaK_setlist (FuncState *fs, int base, int nelems, int tostore);
 LUAI_FUNC void luaK_finish (FuncState *fs);
 LUAI_FUNC l_noret luaK_semerror (LexState *ls, const char *msg);

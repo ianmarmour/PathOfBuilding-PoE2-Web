@@ -47,8 +47,12 @@ LUAI_FUNC void luaH_finishset (lua_State *L, Table *t, const TValue *key,
                                        const TValue *slot, TValue *value);
 LUAI_FUNC Table *luaH_new (lua_State *L);
 LUAI_FUNC void luaH_resize (lua_State *L, Table *t, unsigned int nasize,
-                                                    unsigned int nhsize);
+                                                    unsigned int hbits);
 LUAI_FUNC void luaH_resizearray (lua_State *L, Table *t, unsigned int nasize);
+/* POBWEB: LuaJIT table layout. 'luaH_resize' takes the array size
+** (slots for keys 0..nasize-1) and the hash size in bits. */
+LUAI_FUNC unsigned int luaH_hbits (unsigned int size);
+LUAI_FUNC void luaH_copytemplate (lua_State *L, Table *t, const Table *kt);
 LUAI_FUNC void luaH_free (lua_State *L, Table *t);
 LUAI_FUNC int luaH_next (lua_State *L, Table *t, StkId key);
 LUAI_FUNC lua_Unsigned luaH_getn (Table *t);

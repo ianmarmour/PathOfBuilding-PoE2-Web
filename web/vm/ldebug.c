@@ -736,13 +736,34 @@ static const char *varinfo (lua_State *L, const TValue *o) {
 }
 
 
+/* POBWEB: kind and name of value 'o' (see 'varinfo'), or NULL */
+static const char *varkind (lua_State *L, const TValue *o, const char **name) {
+  CallInfo *ci = L->ci;
+  const char *kind = NULL;
+  if (isLua(ci)) {
+    kind = getupvalname(ci, o, name);  /* check whether 'o' is an upvalue */
+    if (!kind) {  /* not an upvalue? */
+      int reg = instack(ci, o);  /* try a register */
+      if (reg >= 0)  /* is 'o' a register? */
+        kind = getobjname(ci_func(ci)->p, currentpc(ci), reg, name);
+    }
+  }
+  return kind;
+}
+
+
 /*
 ** Raise a type error
 */
 static l_noret typeerror (lua_State *L, const TValue *o, const char *op,
-                          const char *extra) {
+                          const char *kind, const char *name) {
   const char *t = luaT_objtypename(L, o);
-  luaG_runerror(L, "attempt to %s a %s value%s", op, t, extra);
+  /* POBWEB: LuaJIT's wording, e.g. "attempt to call local 'f' (a nil
+     value)" rather than "attempt to call a nil value (local 'f')" */
+  if (kind != NULL)
+    luaG_runerror(L, "attempt to %s %s '%s' (a %s value)", op, kind, name, t);
+  else
+    luaG_runerror(L, "attempt to %s a %s value", op, t);
 }
 
 
@@ -751,7 +772,9 @@ static l_noret typeerror (lua_State *L, const TValue *o, const char *op,
 ** object 'o' (using 'varinfo').
 */
 l_noret luaG_typeerror (lua_State *L, const TValue *o, const char *op) {
-  typeerror(L, o, op, varinfo(L, o));
+  const char *name = NULL;
+  const char *kind = varkind(L, o, &name);
+  typeerror(L, o, op, kind, name);
 }
 
 
@@ -764,14 +787,17 @@ l_noret luaG_callerror (lua_State *L, const TValue *o) {
   CallInfo *ci = L->ci;
   const char *name = NULL;  /* to avoid warnings */
   const char *kind = funcnamefromcall(L, ci, &name);
-  const char *extra = kind ? formatvarinfo(L, kind, name) : varinfo(L, o);
-  typeerror(L, o, "call", extra);
+  if (kind == NULL)
+    kind = varkind(L, o, &name);
+  typeerror(L, o, "call", kind, name);
 }
 
 
 l_noret luaG_forerror (lua_State *L, const TValue *o, const char *what) {
-  luaG_runerror(L, "bad 'for' %s (number expected, got %s)",
-                   what, luaT_objtypename(L, o));
+  /* POBWEB: LuaJIT's wording */
+  (void)o;
+  luaG_runerror(L, "'for' %s must be a number",
+                   strcmp(what, "initial") == 0 ? "initial value" : what);
 }
 
 

@@ -796,6 +796,10 @@ typedef struct Table {
 
 LUAI_FUNC int luaO_utf8esc (char *buff, unsigned long x);
 LUAI_FUNC int luaO_ceillog2 (unsigned int x);
+/* POBWEB: LuaJIT bit operations (32-bit, 'tobit' conversion) */
+LUAI_FUNC int luaO_tobit (lua_Number n);
+LUAI_FUNC lua_Number luaO_bitarith (int op, lua_Number a, lua_Number b,
+                                    int sar);
 LUAI_FUNC int luaO_rawarith (lua_State *L, int op, const TValue *p1,
                              const TValue *p2, TValue *res);
 LUAI_FUNC void luaO_arith (lua_State *L, int op, const TValue *p1,

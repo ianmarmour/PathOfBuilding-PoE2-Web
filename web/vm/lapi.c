@@ -512,7 +512,7 @@ LUA_API void lua_pushnumber (lua_State *L, lua_Number n) {
 
 LUA_API void lua_pushinteger (lua_State *L, lua_Integer n) {
   lua_lock(L);
-  setivalue(s2v(L->top.p), n);
+  setfltvalue(s2v(L->top.p), cast_num(n));  /* POBWEB: floats only */
   api_incr_top(L);
   lua_unlock(L);
 }
@@ -660,7 +660,7 @@ l_sinline int auxgetstr (lua_State *L, const TValue *t, const char *k) {
 ** part of the registry.
 */
 #define getGtable(L)  \
-	(&hvalue(&G(L)->l_registry)->array[LUA_RIDX_GLOBALS - 1])
+	(&hvalue(&G(L)->l_registry)->array[LUA_RIDX_GLOBALS])  /* POBWEB */
 
 
 LUA_API int lua_getglobal (lua_State *L, const char *name) {
@@ -765,8 +765,9 @@ LUA_API void lua_createtable (lua_State *L, int narray, int nrec) {
   t = luaH_new(L);
   sethvalue2s(L, L->top.p, t);
   api_incr_top(L);
-  if (narray > 0 || nrec > 0)
-    luaH_resize(L, t, narray, nrec);
+  if (narray > 0 || nrec > 0)  /* POBWEB: as LuaJIT's lj_tab_new_ah */
+    luaH_resize(L, t, narray > 0 ? narray + 1 : 0,
+                luaH_hbits(nrec > 0 ? nrec : 0));
   luaC_checkGC(L);
   lua_unlock(L);
 }

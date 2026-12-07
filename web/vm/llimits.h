@@ -330,9 +330,9 @@ typedef l_uint32 Instruction;
 ** (as the result 'm' of 'fmod' has the same sign of 'a').
 */
 #if !defined(luai_nummod)
+/* POBWEB: LuaJIT's float modulo, 'a - floor(a/b)*b' */
 #define luai_nummod(L,a,b,m)  \
-  { (void)L; (m) = l_mathop(fmod)(a,b); \
-    if (((m) > 0) ? (b) < 0 : ((m) < 0 && (b) > 0)) (m) += (b); }
+  { (void)L; (m) = (a) - l_mathop(floor)((a)/(b))*(b); }
 #endif
 
 /* exponentiation */

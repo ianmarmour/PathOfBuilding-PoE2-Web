@@ -42,9 +42,11 @@ static const char *const luaX_tokens [] = {
     "end", "false", "for", "function", "goto", "if",
     "in", "local", "nil", "not", "or", "repeat",
     "return", "then", "true", "until", "while",
+    "const", "continue",  /* POBWEB */
     "//", "..", "...", "==", ">=", "<=", "~=",
     "<<", ">>", "::", "<eof>",
-    "<number>", "<integer>", "<name>", "<string>"
+    "<number>", "<integer>", "<name>", "<string>",
+    "?.", "??", "~>>", "&&", "||", "!=", "->"  /* POBWEB */
 };
 
 
@@ -88,7 +90,7 @@ const char *luaX_token2str (LexState *ls, int token) {
   }
   else {
     const char *s = luaX_tokens[token - FIRST_RESERVED];
-    if (token < TK_EOS)  /* fixed format (symbols and reserved words)? */
+    if (token < TK_EOS || token >= TK_NAV)  /* fixed format (symbols and reserved words)? */
       return luaO_pushfstring(ls->L, "'%s'", s);
     else  /* names, strings, and numerals */
       return s;
@@ -230,6 +232,9 @@ static int read_numeral (LexState *ls, SemInfo *seminfo) {
   int first = ls->current;
   lua_assert(lisdigit(ls->current));
   save_and_next(ls);
+  if (first == '0') {  /* POBWEB: skip underscores before 'x' like LuaJIT */
+    while (ls->current == '_') next(ls);
+  }
   if (first == '0' && check_next2(ls, "xX"))  /* hexadecimal? */
     expo = "Pp";
   for (;;) {
@@ -237,6 +242,8 @@ static int read_numeral (LexState *ls, SemInfo *seminfo) {
       check_next2(ls, "-+");  /* optional exponent sign */
     else if (lisxdigit(ls->current) || ls->current == '.')  /* '%x|%.' */
       save_and_next(ls);
+    else if (ls->current == '_')  /* POBWEB: underscores in numbers */
+      next(ls);
     else break;
   }
   if (lislalpha(ls->current))  /* is numeral touching a letter? */
@@ -456,6 +463,7 @@ static int llex (LexState *ls, SemInfo *seminfo) {
       }
       case '-': {  /* '-' or '--' (comment) */
         next(ls);
+        if (ls->current == '>') { next(ls); return TK_ARROW; }  /* POBWEB */
         if (ls->current != '-') return '-';
         /* else is a comment */
         next(ls);
@@ -508,7 +516,33 @@ static int llex (LexState *ls, SemInfo *seminfo) {
       case '~': {
         next(ls);
         if (check_next1(ls, '=')) return TK_NE;  /* '~=' */
+        else if (check_next1(ls, '>')) {  /* POBWEB: '~>>' */
+          if (!check_next1(ls, '>'))
+            lexerror(ls, "unexpected symbol", '~');
+          return TK_SAR;
+        }
         else return '~';
+      }
+      case '!': {  /* POBWEB: '!' or '!=' */
+        next(ls);
+        if (check_next1(ls, '=')) return TK_NE2;
+        else return '!';
+      }
+      case '?': {  /* POBWEB: '?', '?.' or '??' */
+        next(ls);
+        if (check_next1(ls, '.')) return TK_NAV;
+        else if (check_next1(ls, '?')) return TK_COAL;
+        else return '?';
+      }
+      case '&': {  /* POBWEB: '&' or '&&' */
+        next(ls);
+        if (check_next1(ls, '&')) return TK_ANDAND;
+        else return '&';
+      }
+      case '|': {  /* POBWEB: '|' or '||' */
+        next(ls);
+        if (check_next1(ls, '|')) return TK_OROR;
+        else return '|';
       }
       case ':': {
         next(ls);

@@ -86,15 +86,45 @@ static lua_Number numarith (lua_State *L, int op, lua_Number v1,
 }
 
 
+/*
+** POBWEB: LuaJIT semantics for bit operations: numbers are converted
+** with 'tobit' (rounded to the nearest integer, modulo 2^32) and the
+** result is a signed 32-bit integer (as a float); shift counts use their
+** low 5 bits.
+*/
+int luaO_tobit (lua_Number n) {
+  union { double d; unsigned long long u; } x;
+  x.d = (double)n + 6755399441055744.0;  /* 2^52 + 2^51 */
+  return (int)(unsigned int)x.u;
+}
+
+
+lua_Number luaO_bitarith (int op, lua_Number a, lua_Number b, int sar) {
+  int x = luaO_tobit(a);
+  int y = luaO_tobit(b);
+  switch (op) {
+    case LUA_OPBAND: return cast_num(x & y);
+    case LUA_OPBOR: return cast_num(x | y);
+    case LUA_OPBXOR: return cast_num(x ^ y);
+    case LUA_OPSHL: return cast_num((int)((unsigned int)x << (y & 31)));
+    case LUA_OPSHR:
+      if (sar) return cast_num(x >> (y & 31));
+      return cast_num((int)((unsigned int)x >> (y & 31)));
+    case LUA_OPBNOT: return cast_num(~x);
+    default: lua_assert(0); return 0;
+  }
+}
+
+
 int luaO_rawarith (lua_State *L, int op, const TValue *p1, const TValue *p2,
                    TValue *res) {
   switch (op) {
     case LUA_OPBAND: case LUA_OPBOR: case LUA_OPBXOR:
     case LUA_OPSHL: case LUA_OPSHR:
-    case LUA_OPBNOT: {  /* operate only on integers */
-      lua_Integer i1; lua_Integer i2;
-      if (tointegerns(p1, &i1) && tointegerns(p2, &i2)) {
-        setivalue(res, intarith(L, op, i1, i2));
+    case LUA_OPBNOT: {  /* POBWEB: 32-bit, on any numbers */
+      lua_Number n1; lua_Number n2;
+      if (tonumberns(p1, n1) && tonumberns(p2, n2)) {
+        setfltvalue(res, luaO_bitarith(op, n1, n2, 0));
         return 1;
       }
       else return 0;  /* fail */
@@ -250,10 +280,9 @@ static const char *l_str2dloc (const char *s, lua_Number *result, int mode) {
 */
 static const char *l_str2d (const char *s, lua_Number *result) {
   const char *endptr;
-  const char *pmode = strpbrk(s, ".xXnN");  /* look for special chars */
+  const char *pmode = strpbrk(s, ".xX");  /* look for special chars */
   int mode = pmode ? ltolower(cast_uchar(*pmode)) : 0;
-  if (mode == 'n')  /* reject 'inf' and 'nan' */
-    return NULL;
+  /* POBWEB: 'inf' and 'nan' are accepted, as in LuaJIT */
   endptr = l_str2dloc(s, result, mode);  /* try to convert */
   if (endptr == NULL) {  /* failed? may be a different locale */
     char buff[L_MAXLENNUM + 1];
@@ -273,7 +302,7 @@ static const char *l_str2d (const char *s, lua_Number *result) {
 #define MAXBY10		cast(lua_Unsigned, LUA_MAXINTEGER / 10)
 #define MAXLASTD	cast_int(LUA_MAXINTEGER % 10)
 
-static const char *l_str2int (const char *s, lua_Integer *result) {
+l_sinline const char *l_str2int (const char *s, lua_Integer *result) {
   lua_Unsigned a = 0;
   int empty = 1;
   int neg;
@@ -305,13 +334,34 @@ static const char *l_str2int (const char *s, lua_Integer *result) {
 }
 
 
-size_t luaO_str2num (const char *s, TValue *o) {
-  lua_Integer i; lua_Number n;
-  const char *e;
-  if ((e = l_str2int(s, &i)) != NULL) {  /* try as an integer */
-    setivalue(o, i);
+/* POBWEB: LuaJIT 2.1 binary numerals ('0b101') */
+static const char *l_str2bin (const char *s, lua_Number *result) {
+  lua_Number a = 0;
+  int empty = 1;
+  int neg;
+  while (lisspace(cast_uchar(*s))) s++;  /* skip initial spaces */
+  neg = isneg(&s);
+  if (!(s[0] == '0' && (s[1] == 'b' || s[1] == 'B')))
+    return NULL;
+  for (s += 2; *s == '0' || *s == '1'; s++) {
+    a = a * 2 + (*s - '0');
+    empty = 0;
   }
-  else if ((e = l_str2d(s, &n)) != NULL) {  /* else try as a float */
+  while (lisspace(cast_uchar(*s))) s++;  /* skip trailing spaces */
+  if (empty || *s != '\0') return NULL;
+  *result = neg ? -a : a;
+  return s;
+}
+
+
+/*
+** POBWEB: all numbers are floats, as in LuaJIT (numerals, 'tonumber',
+** string coercions).
+*/
+size_t luaO_str2num (const char *s, TValue *o) {
+  lua_Number n;
+  const char *e;
+  if ((e = l_str2d(s, &n)) != NULL || (e = l_str2bin(s, &n)) != NULL) {
     setfltvalue(o, n);
   }
   else
@@ -358,11 +408,14 @@ static int tostringbuff (TValue *obj, char *buff) {
   if (ttisinteger(obj))
     len = lua_integer2str(buff, MAXNUMBER2STR, ivalue(obj));
   else {
-    len = lua_number2str(buff, MAXNUMBER2STR, fltvalue(obj));
-    if (buff[strspn(buff, "-0123456789")] == '\0') {  /* looks like an int? */
-      buff[len++] = lua_getlocaledecpoint();
-      buff[len++] = '0';  /* adds '.0' to result */
+    /* POBWEB: LuaJIT formatting ("%.14g", no '.0', plain 'nan') */
+    lua_Number n = fltvalue(obj);
+    if (n != n) {
+      memcpy(buff, "nan", 4);
+      len = 3;
     }
+    else
+      len = lua_number2str(buff, MAXNUMBER2STR, n);
   }
   return len;
 }

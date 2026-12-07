@@ -64,6 +64,33 @@ typedef struct BlockCnt {
 static void statement (LexState *ls);
 static void expr (LexState *ls, expdesc *v);
 
+/*
+** POBWEB: LuaJIT dialect used by Path of Building (safe navigation,
+** '??', '?:', compound assignment, 'continue', 'const', short functions).
+** Expression flags, as in LuaJIT's parser:
+*/
+#define EXPR_NORES	1	/* result will not be used (statement) */
+#define EXPR_NOCOLON	2	/* disallow ':' method call (middle of '?:') */
+#define EXPR_NONAV	4	/* disallow safe navigation */
+#define EXPR_RET1	8	/* short function body: one expression */
+
+static void exprf (LexState *ls, expdesc *v, int flags);
+static void shortfunc (LexState *ls, expdesc *e, TString *name, int flags,
+                       int line);
+
+/* 'goto', 'continue' and 'const' are soft keywords */
+static int isname (int token) {
+  return (token == TK_NAME || token == TK_GOTO || token == TK_CONTINUE ||
+          token == TK_CONST);
+}
+
+/* look at the next token, reusing a lookahead already done */
+static int peektoken (LexState *ls) {
+  if (ls->lookahead.token == TK_EOS)
+    return luaX_lookahead(ls);
+  return ls->lookahead.token;
+}
+
 
 static l_noret error_expected (LexState *ls, int token) {
   luaX_syntaxerror(ls,
@@ -142,7 +169,8 @@ static void check_match (LexState *ls, int what, int who, int where) {
 
 static TString *str_checkname (LexState *ls) {
   TString *ts;
-  check(ls, TK_NAME);
+  if (!isname(ls->t.token))
+    error_expected(ls, TK_NAME);
   ts = ls->t.seminfo.ts;
   luaX_next(ls);
   return ts;
@@ -199,6 +227,17 @@ static int new_localvar (LexState *ls, TString *name) {
                  MAXVARS, "local variables");
   luaM_growvector(L, dyd->actvar.arr, dyd->actvar.n + 1,
                   dyd->actvar.size, Vardesc, USHRT_MAX, "local variables");
+  { /* POBWEB: shadowing a visible const is an error (LuaJIT) */
+    int i;
+    for (i = 0; i < dyd->actvar.n; i++) {
+      Vardesc *vd = &dyd->actvar.arr[i];
+      if (eqstr(vd->vd.name, name) &&
+          (vd->vd.kind == RDKCONST || vd->vd.kind == RDKCTC))
+        luaK_semerror(ls, luaO_pushfstring(L,
+                      "attempt to re-declare const variable '%s'",
+                      getstr(name)));
+    }
+  }
   var = &dyd->actvar.arr[dyd->actvar.n++];
   var->vd.kind = VDKREG;  /* default */
   var->vd.name = name;
@@ -482,7 +521,7 @@ static void singlevar (LexState *ls, expdesc *var) {
 static void adjust_assign (LexState *ls, int nvars, int nexps, expdesc *e) {
   FuncState *fs = ls->fs;
   int needed = nvars - nexps;  /* extra values needed */
-  if (hasmultret(e->k)) {  /* last expression has multiple returns? */
+  if (hasmultret(e->k) || e->k == VCALLNAV) {  /* multiple returns? */
     int extra = needed + 1;  /* discount last expression itself */
     if (extra < 0)
       extra = 0;
@@ -514,6 +553,11 @@ static void adjust_assign (LexState *ls, int nvars, int nexps, expdesc *e) {
 static l_noret jumpscopeerror (LexState *ls, Labeldesc *gt) {
   const char *varname = getstr(getlocalvardesc(ls->fs, gt->nactvar)->vd.name);
   const char *msg = "<goto %s> at line %d jumps into the scope of local '%s'";
+  if (eqstr(gt->name, luaS_newliteral(ls->L, "(continue)")))  /* POBWEB */
+    msg = luaO_pushfstring(ls->L,
+            "<continue> at line %d jumps into the scope of local '%s'",
+            gt->line, varname);
+  else
   msg = luaO_pushfstring(ls->L, msg, getstr(gt->name), gt->line, varname);
   luaK_semerror(ls, msg);  /* raise the error */
 }
@@ -659,6 +703,10 @@ static l_noret undefgoto (LexState *ls, Labeldesc *gt) {
   const char *msg;
   if (eqstr(gt->name, luaS_newliteral(ls->L, "break"))) {
     msg = "break outside loop at line %d";
+    msg = luaO_pushfstring(ls->L, msg, gt->line);
+  }
+  else if (eqstr(gt->name, luaS_newliteral(ls->L, "(continue)"))) {
+    msg = "no loop to continue at line %d";  /* POBWEB */
     msg = luaO_pushfstring(ls->L, msg, gt->line);
   }
   else {
@@ -841,7 +889,71 @@ typedef struct ConsControl {
   int nh;  /* total number of 'record' elements */
   int na;  /* number of array elements already stored */
   int tostore;  /* number of array elements pending to be stored */
+  /* POBWEB: LuaJIT's table sizing and template (see 'constructor') */
+  Table *tmpl;  /* template table, or NULL */
+  int kidx;  /* index of the template in the constants */
+  unsigned int narr;  /* next array index */
+  unsigned int nhash;  /* number of hash entries */
+  int needarr;  /* true if the table needs an array part */
 } ConsControl;
+
+
+/*
+** POBWEB: LuaJIT builds a constructor's constant entries at compile time
+** in a template table, which TDUP copies at run time; the other entries
+** are stored by code afterwards. Doing the same gives tables the same
+** layout (and so the same 'pairs' order) as in LuaJIT. Entries go in the
+** template when their key is a constant (not nil) and their value is a
+** constant without jumps; string keys always go in the template, with the
+** template itself as a placeholder value that OP_NEWTABLE turns into nil.
+*/
+static int isconstexp (expdesc *e) {
+  if (e->t != e->f) return 0;  /* has jumps */
+  switch (e->k) {
+    case VNIL: case VTRUE: case VFALSE: case VKSTR: case VKINT: case VKFLT:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+
+static void const2tv (LexState *ls, expdesc *e, TValue *o) {
+  switch (e->k) {
+    case VNIL: setnilvalue(o); break;
+    case VTRUE: setbtvalue(o); break;
+    case VFALSE: setbfvalue(o); break;
+    case VKSTR: setsvalue(ls->L, o, e->u.strval); break;
+    case VKINT: setfltvalue(o, cast_num(e->u.ival)); break;
+    default: lua_assert(e->k == VKFLT); setfltvalue(o, e->u.nval); break;
+  }
+}
+
+
+/* set 'key' to constant 'val' (or the placeholder if NULL) in the template */
+static void templateset (LexState *ls, ConsControl *cc, TValue *key,
+                         expdesc *val) {
+  lua_State *L = ls->L;
+  TValue v;
+  if (cc->tmpl == NULL) {  /* create template table on demand */
+    Table *t = luaH_new(L);
+    TValue o;
+    sethvalue2s(L, L->top.p, t);  /* anchor it */
+    luaD_inctop(L);
+    sethvalue(L, &o, t);
+    cc->kidx = luaK_tablek(ls->fs, &o);
+    L->top.p--;
+    cc->tmpl = t;
+    if (cc->needarr || cc->nhash > 0)
+      luaH_resize(L, t, cc->needarr ? cc->narr : 0, luaH_hbits(cc->nhash));
+  }
+  if (val != NULL)
+    const2tv(ls, val, &v);
+  if (val == NULL || (ttisstring(key) && ttisnil(&v)))
+    sethvalue(L, &v, cc->tmpl);  /* placeholder; preserves the key */
+  luaH_set(L, cc->tmpl, key, &v);
+  luaC_barrierback(L, obj2gco(cc->tmpl), &v);
+}
 
 
 static void recfield (LexState *ls, ConsControl *cc) {
@@ -849,18 +961,48 @@ static void recfield (LexState *ls, ConsControl *cc) {
   FuncState *fs = ls->fs;
   int reg = ls->fs->freereg;
   expdesc tab, key, val;
-  if (ls->t.token == TK_NAME) {
+  int kconst, kstr;
+  TValue kv;
+  if (isname(ls->t.token)) {
     checklimit(fs, cc->nh, MAX_INT, "items in a constructor");
     codename(ls, &key);
+    cc->nhash++;
   }
-  else  /* ls->t.token == '[' */
+  else {  /* ls->t.token == '[' */
     yindex(ls, &key);
+    if (isconstexp(&key) && ((key.k == VKFLT && key.u.nval == 0) ||
+                             (key.k == VKINT && key.u.ival == 0)))
+      cc->needarr = 1;  /* key 0 goes in the array part */
+    else
+      cc->nhash++;
+  }
   cc->nh++;
   checknext(ls, '=');
   tab = *cc->t;
-  luaK_indexed(fs, &tab, &key);
+  kconst = isconstexp(&key) && key.k != VNIL;
+  kstr = (key.k == VKSTR);
+  if (kconst)
+    const2tv(ls, &key, &kv);
+  if (!kconst || kstr)
+    luaK_indexed(fs, &tab, &key);
   expr(ls, &val);
-  luaK_storevar(fs, &tab, &val);
+  if (kconst && (kstr || isconstexp(&val))) {
+    int vconst = isconstexp(&val);
+    templateset(ls, cc, &kv, vconst ? &val : NULL);
+    if (vconst) {  /* the template has it all */
+      fs->freereg = reg;
+      return;
+    }
+  }
+  if (kconst && !kstr) {  /* constant key, loaded after the value */
+    int kreg;
+    luaK_exp2anyreg(fs, &val);
+    kreg = fs->freereg;
+    luaK_exp2nextreg(fs, &key);
+    luaK_codeABC(fs, OP_SETTABLE, tab.u.info, kreg, val.u.info);
+  }
+  else
+    luaK_storevar(fs, &tab, &val);
   fs->freereg = reg;  /* free registers */
 }
 
@@ -896,20 +1038,35 @@ static void lastlistfield (FuncState *fs, ConsControl *cc) {
 static void listfield (LexState *ls, ConsControl *cc) {
   /* listfield -> exp */
   expr(ls, &cc->v);
+  cc->narr++;
+  cc->needarr = 1;
+  if (isconstexp(&cc->v)) {  /* POBWEB: constant; goes in the template */
+    TValue kv;
+    setfltvalue(&kv, cast_num(cc->narr - 1));
+    templateset(ls, cc, &kv, &cc->v);
+    if (cc->tostore > 0) {  /* store pending items */
+      luaK_setlist(ls->fs, cc->t->u.info, cc->na, cc->tostore);
+      cc->na += cc->tostore;
+      cc->tostore = 0;
+    }
+    cc->na++;  /* skip this one */
+    cc->v.k = VVOID;
+    return;
+  }
   cc->tostore++;
 }
 
 
 static void field (LexState *ls, ConsControl *cc) {
   /* field -> listfield | recfield */
+  if (isname(ls->t.token)) {  /* may be 'listfield' or 'recfield' */
+    if (peektoken(ls) != '=')  /* expression? */
+      listfield(ls, cc);
+    else
+      recfield(ls, cc);
+    return;
+  }
   switch(ls->t.token) {
-    case TK_NAME: {  /* may be 'listfield' or 'recfield' */
-      if (luaX_lookahead(ls) != '=')  /* expression? */
-        listfield(ls, cc);
-      else
-        recfield(ls, cc);
-      break;
-    }
     case '[': {
       recfield(ls, cc);
       break;
@@ -931,6 +1088,11 @@ static void constructor (LexState *ls, expdesc *t) {
   ConsControl cc;
   luaK_code(fs, 0);  /* space for extra arg. */
   cc.na = cc.nh = cc.tostore = 0;
+  cc.tmpl = NULL;
+  cc.kidx = 0;
+  cc.narr = 1;  /* first array index */
+  cc.nhash = 0;
+  cc.needarr = 0;
   cc.t = t;
   init_exp(t, VNONRELOC, fs->freereg);  /* table will be at stack top */
   luaK_reserveregs(fs, 1);
@@ -944,7 +1106,18 @@ static void constructor (LexState *ls, expdesc *t) {
   } while (testnext(ls, ',') || testnext(ls, ';'));
   check_match(ls, '}', '{', line);
   lastlistfield(fs, &cc);
-  luaK_settablesize(fs, pc, t->u.info, cc.na, cc.nh);
+  if (cc.tmpl != NULL) {  /* POBWEB: copy the template (LuaJIT's TDUP) */
+    if (cc.needarr && cc.tmpl->alimit < cc.narr)
+      luaH_resizearray(ls->L, cc.tmpl, cc.narr);
+    luaK_settabletemplate(fs, pc, t->u.info, cc.kidx);
+  }
+  else {  /* POBWEB: LuaJIT's TNEW sizes */
+    unsigned int asize = 0;
+    if (cc.needarr)
+      asize = cc.narr < 3 ? 3 : cc.narr > 0x7ff ? 0x7ff : cc.narr;
+    luaK_settablesize(fs, pc, t->u.info, cast_int(asize),
+                      cast_int(luaH_hbits(cc.nhash)));
+  }
 }
 
 /* }====================================================================== */
@@ -956,27 +1129,23 @@ static void setvararg (FuncState *fs, int nparams) {
 }
 
 
-static void parlist (LexState *ls) {
+static void parlist (LexState *ls, int close) {
   /* parlist -> [ {NAME ','} (NAME | '...') ] */
   FuncState *fs = ls->fs;
   Proto *f = fs->f;
   int nparams = 0;
   int isvararg = 0;
-  if (ls->t.token != ')') {  /* is 'parlist' not empty? */
+  if (ls->t.token != close) {  /* is 'parlist' not empty? */
     do {
-      switch (ls->t.token) {
-        case TK_NAME: {
-          new_localvar(ls, str_checkname(ls));
-          nparams++;
-          break;
-        }
-        case TK_DOTS: {
-          luaX_next(ls);
-          isvararg = 1;
-          break;
-        }
-        default: luaX_syntaxerror(ls, "<name> or '...' expected");
+      if (isname(ls->t.token)) {
+        new_localvar(ls, str_checkname(ls));
+        nparams++;
       }
+      else if (ls->t.token == TK_DOTS) {
+        luaX_next(ls);
+        isvararg = 1;
+      }
+      else luaX_syntaxerror(ls, "<name> or '...' expected");
     } while (!isvararg && testnext(ls, ','));
   }
   adjustlocalvars(ls, nparams);
@@ -999,11 +1168,62 @@ static void body (LexState *ls, expdesc *e, int ismethod, int line) {
     new_localvarliteral(ls, "self");  /* create 'self' parameter */
     adjustlocalvars(ls, 1);
   }
-  parlist(ls);
+  parlist(ls, ')');
   checknext(ls, ')');
   statlist(ls);
   new_fs.f->lastlinedefined = ls->linenumber;
   check_match(ls, TK_END, TK_FUNCTION, line);
+  codeclosure(ls, e);
+  close_func(ls);
+}
+
+
+/*
+** POBWEB: short function: '|' parlist '|' '->' body, '||' '->' body or
+** NAME '->' body, where body is 'do' block 'end' or one expression.
+*/
+static void shortfunc (LexState *ls, expdesc *e, TString *name, int flags,
+                       int line) {
+  FuncState new_fs;
+  BlockCnt bl;
+  new_fs.f = addprototype(ls);
+  new_fs.f->linedefined = line;
+  open_func(ls, &new_fs, &bl);
+  if (name != NULL) {
+    new_localvar(ls, name);
+    adjustlocalvars(ls, 1);
+    new_fs.f->numparams = 1;
+    luaK_reserveregs(&new_fs, 1);
+  }
+  else if (!testnext(ls, TK_OROR)) {
+    checknext(ls, '|');
+    parlist(ls, '|');
+    checknext(ls, '|');
+  }
+  checknext(ls, TK_ARROW);
+  if (testnext(ls, TK_DO)) {
+    statlist(ls);
+    check_match(ls, TK_END, TK_DO, line);
+  }
+  else {  /* single expression, returned */
+    FuncState *fs = &new_fs;
+    expdesc r;
+    int first = luaY_nvarstack(fs);
+    int nret = 1;
+    exprf(ls, &r, flags | EXPR_RET1);
+    if (hasmultret(r.k)) {
+      luaK_setmultret(fs, &r);
+      if (r.k == VCALL && !fs->bl->insidetbc) {  /* tail call? */
+        SET_OPCODE(getinstruction(fs, &r), OP_TAILCALL);
+        lua_assert(GETARG_A(getinstruction(fs, &r)) == luaY_nvarstack(fs));
+      }
+      nret = LUA_MULTRET;
+    }
+    else
+      first = luaK_exp2anyreg(fs, &r);
+    luaK_ret(fs, first, nret);
+  }
+  new_fs.f->lastlinedefined = ls->linenumber;
   codeclosure(ls, e);
   close_func(ls);
 }
@@ -1078,39 +1298,67 @@ static void funcargs (LexState *ls, expdesc *f) {
 */
 
 
-static void primaryexp (LexState *ls, expdesc *v) {
+/* returns true iff it parsed a short function ('NAME -> body') */
+static int primaryexp (LexState *ls, expdesc *v, int flags) {
   /* primaryexp -> NAME | '(' expr ')' */
-  switch (ls->t.token) {
-    case '(': {
+  if (ls->t.token == '(') {
+    int line = ls->linenumber;
+    luaX_next(ls);
+    expr(ls, v);
+    check_match(ls, ')', '(', line);
+    luaK_dischargevars(ls->fs, v);
+    return 0;
+  }
+  else if (isname(ls->t.token)) {
+    if (!(flags & EXPR_NORES) && peektoken(ls) == TK_ARROW) {
       int line = ls->linenumber;
-      luaX_next(ls);
-      expr(ls, v);
-      check_match(ls, ')', '(', line);
-      luaK_dischargevars(ls->fs, v);
-      return;
+      TString *name = str_checkname(ls);
+      shortfunc(ls, v, name, flags, line);
+      return 1;
     }
-    case TK_NAME: {
-      singlevar(ls, v);
-      return;
-    }
-    default: {
-      luaX_syntaxerror(ls, "unexpected symbol");
-    }
+    singlevar(ls, v);
+    return 0;
+  }
+  else
+    luaX_syntaxerror(ls, "unexpected symbol");
+  return 0;
+}
+
+
+static int issuffix (int token) {
+  switch (token) {
+    case TK_NAV: case '[': case ':': case '(': case TK_STRING: case '{':
+    case '.':
+      return 1;
+    default: return 0;
   }
 }
 
 
-static void suffixedexp (LexState *ls, expdesc *v) {
+/*
+** Parse a suffixed expression. Returns the list of jumps taken when a
+** safe navigation ('?.') finds nil; they must be resolved by the caller.
+** As in LuaJIT, in expression context each guarded suffix is put in a
+** fresh register and the nil jumps go to code that sets the result
+** register (or the indexed table, or the call base) to nil.
+*/
+static int suffixedexp_nav (LexState *ls, expdesc *v, int flags) {
   /* suffixedexp ->
-       primaryexp { '.' NAME | '[' exp ']' | ':' NAME funcargs | funcargs } */
+       primaryexp { ['?.'] ('.' NAME | '[' exp ']' | ':' NAME ['?.'] funcargs |
+                    funcargs) } */
   FuncState *fs = ls->fs;
-  primaryexp(ls, v);
+  int xpc = NO_JUMP;
+  if (primaryexp(ls, v, flags))
+    return xpc;  /* short function: no suffixes */
   for (;;) {
+    int nav = 0;
+    if (!(flags & EXPR_NONAV) && ls->t.token == TK_NAV) {
+      luaX_next(ls);  /* skip '?.' */
+      nav = 1;
+      luaK_exp2anyreg(fs, v);
+      luaK_concat(fs, &xpc, luaK_jumpifnil(fs, v->u.info, 1));
+    }
     switch (ls->t.token) {
-      case '.': {  /* fieldsel */
-        fieldsel(ls, v);
-        break;
-      }
       case '[': {  /* '[' exp ']' */
         expdesc key;
         luaK_exp2anyregup(fs, v);
@@ -1118,26 +1366,79 @@ static void suffixedexp (LexState *ls, expdesc *v) {
         luaK_indexed(fs, v, &key);
         break;
       }
-      case ':': {  /* ':' NAME funcargs */
+      case ':': {  /* ':' NAME ['?.'] funcargs */
         expdesc key;
+        if (flags & EXPR_NOCOLON) {
+          if (nav)
+            luaX_syntaxerror(ls, "unexpected symbol");
+          return xpc;
+        }
         luaX_next(ls);
         codename(ls, &key);
         luaK_self(fs, v, &key);
+        nav = 0;
+        if (ls->t.token == TK_NAV) {  /* 'obj:method?.(args)' */
+          luaX_next(ls);
+          nav = 1;
+          luaK_concat(fs, &xpc, luaK_jumpifnil(fs, v->u.info, 1));
+        }
         funcargs(ls, v);
+        if (nav && !(flags & EXPR_NORES) && !issuffix(ls->t.token))
+          return xpc;  /* keep guarded call open */
         break;
       }
       case '(': case TK_STRING: case '{': {  /* funcargs */
         luaK_exp2nextreg(fs, v);
         funcargs(ls, v);
+        if (nav && !(flags & EXPR_NORES) && !issuffix(ls->t.token))
+          return xpc;  /* keep guarded call open */
         break;
       }
-      default: return;
+      default: {
+        if (nav || ls->t.token == '.') {  /* ['.'] NAME */
+          expdesc key;
+          if (!nav)
+            luaX_next(ls);  /* skip the dot */
+          luaK_exp2anyregup(fs, v);
+          codename(ls, &key);
+          luaK_indexed(fs, v, &key);
+        }
+        else
+          return xpc;
+        break;
+      }
     }
+    if (nav && !(flags & EXPR_NORES))
+      luaK_exp2nextreg(fs, v);
   }
 }
 
 
-static void simpleexp (LexState *ls, expdesc *v) {
+static void suffixedexp (LexState *ls, expdesc *v, int flags) {
+  int xpc = suffixedexp_nav(ls, v, flags);
+  if (xpc != NO_JUMP) {  /* close safe navigation */
+    FuncState *fs = ls->fs;
+    int around = luaK_jump(fs);
+    int reg;
+    luaK_patchtohere(fs, xpc);
+    switch (v->k) {
+      case VCALL: {  /* CALL; JMP; LOADNIL (see 'luaK_setreturns') */
+        lua_assert(v->u.info == fs->pc - 2);
+        reg = GETARG_A(getinstruction(fs, v));
+        v->k = VCALLNAV;
+        break;
+      }
+      case VNONRELOC: reg = v->u.info; break;
+      case VINDEXED: case VINDEXI: case VINDEXSTR: reg = v->u.ind.t; break;
+      default: lua_assert(0); reg = 0; break;
+    }
+    luaK_codeABC(fs, OP_LOADNIL, reg, 0, 0);
+    luaK_patchtohere(fs, around);
+  }
+}
+
+
+static void simpleexp (LexState *ls, expdesc *v, int flags) {
   /* simpleexp -> FLT | INT | STRING | NIL | TRUE | FALSE | ... |
                   constructor | FUNCTION body | suffixedexp */
   switch (ls->t.token) {
@@ -1183,8 +1484,12 @@ static void simpleexp (LexState *ls, expdesc *v) {
       body(ls, v, 0, ls->linenumber);
       return;
     }
+    case '|': case TK_OROR: {  /* POBWEB: short function */
+      shortfunc(ls, v, NULL, flags, ls->linenumber);
+      return;
+    }
     default: {
-      suffixedexp(ls, v);
+      suffixedexp(ls, v, flags);
       return;
     }
   }
@@ -1194,7 +1499,7 @@ static void simpleexp (LexState *ls, expdesc *v) {
 
 static UnOpr getunopr (int op) {
   switch (op) {
-    case TK_NOT: return OPR_NOT;
+    case TK_NOT: case '!': return OPR_NOT;
     case '-': return OPR_MINUS;
     case '~': return OPR_BNOT;
     case '#': return OPR_LEN;
@@ -1224,8 +1529,11 @@ static BinOpr getbinopr (int op) {
     case TK_LE: return OPR_LE;
     case '>': return OPR_GT;
     case TK_GE: return OPR_GE;
-    case TK_AND: return OPR_AND;
-    case TK_OR: return OPR_OR;
+    case TK_AND: case TK_ANDAND: return OPR_AND;
+    case TK_OR: case TK_OROR: return OPR_OR;
+    case TK_NE2: return OPR_NE;  /* POBWEB: '!=' */
+    case TK_COAL: return OPR_COAL;  /* POBWEB: '??' */
+    case TK_SAR: return OPR_SAR;  /* POBWEB: '~>>' */
     default: return OPR_NOBINOPR;
   }
 }
@@ -1247,7 +1555,8 @@ static const struct {
    {9, 8},                   /* '..' (right associative) */
    {3, 3}, {3, 3}, {3, 3},   /* ==, <, <= */
    {3, 3}, {3, 3}, {3, 3},   /* ~=, >, >= */
-   {2, 2}, {1, 1}            /* and, or */
+   {2, 2}, {1, 1},           /* and, or */
+   {1, 1}, {7, 7}            /* POBWEB: ??, ~>> */
 };
 
 #define UNARY_PRIORITY	12  /* priority for unary operators */
@@ -1257,7 +1566,7 @@ static const struct {
 ** subexpr -> (simpleexp | unop subexpr) { binop subexpr }
 ** where 'binop' is any binary operator with a priority higher than 'limit'
 */
-static BinOpr subexpr (LexState *ls, expdesc *v, int limit) {
+static BinOpr subexpr (LexState *ls, expdesc *v, int limit, int flags) {
   BinOpr op;
   UnOpr uop;
   enterlevel(ls);
@@ -1265,10 +1574,10 @@ static BinOpr subexpr (LexState *ls, expdesc *v, int limit) {
   if (uop != OPR_NOUNOPR) {  /* prefix (unary) operator? */
     int line = ls->linenumber;
     luaX_next(ls);  /* skip operator */
-    subexpr(ls, v, UNARY_PRIORITY);
+    subexpr(ls, v, UNARY_PRIORITY, flags);
     luaK_prefix(ls->fs, uop, v, line);
   }
-  else simpleexp(ls, v);
+  else simpleexp(ls, v, flags);
   /* expand while operators have priorities higher than 'limit' */
   op = getbinopr(ls->t.token);
   while (op != OPR_NOBINOPR && priority[op].left > limit) {
@@ -1278,7 +1587,7 @@ static BinOpr subexpr (LexState *ls, expdesc *v, int limit) {
     luaX_next(ls);  /* skip operator */
     luaK_infix(ls->fs, op, v);
     /* read sub-expression with higher priority */
-    nextop = subexpr(ls, &v2, priority[op].right);
+    nextop = subexpr(ls, &v2, priority[op].right, flags);
     luaK_posfix(ls->fs, op, v, &v2, line);
     op = nextop;
   }
@@ -1287,8 +1596,33 @@ static BinOpr subexpr (LexState *ls, expdesc *v, int limit) {
 }
 
 
+static void exprf (LexState *ls, expdesc *v, int flags) {
+  subexpr(ls, v, 0, flags);
+  if (ls->t.token == '?') {  /* POBWEB: 'cond ? a : b' (right assoc.) */
+    FuncState *fs = ls->fs;
+    int condf, escape, reg;
+    luaX_next(ls);  /* skip '?' */
+    luaK_goiftrue(fs, v);
+    condf = v->f;
+    exprf(ls, v, EXPR_NOCOLON);  /* methods need parentheses here */
+    luaK_exp2nextreg(fs, v);
+    reg = v->u.info;
+    escape = luaK_jump(fs);
+    luaK_patchtohere(fs, condf);
+    checknext(ls, ':');
+    lua_assert(reg == fs->freereg - 1);
+    fs->freereg--;  /* second branch uses the same register */
+    exprf(ls, v, 0);
+    luaK_exp2nextreg(fs, v);
+    lua_assert(v->u.info == reg);
+    (void)reg;
+    luaK_patchtohere(fs, escape);
+  }
+}
+
+
 static void expr (LexState *ls, expdesc *v) {
-  subexpr(ls, v, 0);
+  exprf(ls, v, 0);
 }
 
 /* }==================================================================== */
@@ -1379,7 +1713,7 @@ static void restassign (LexState *ls, struct LHS_assign *lh, int nvars) {
   if (testnext(ls, ',')) {  /* restassign -> ',' suffixedexp restassign */
     struct LHS_assign nv;
     nv.prev = lh;
-    suffixedexp(ls, &nv.v);
+    suffixedexp_nav(ls, &nv.v, EXPR_NONAV);
     if (!vkisindexed(nv.v.k))
       check_conflict(ls, lh, &nv.v);
     enterlevel(ls);  /* control recursion depth */
@@ -1465,6 +1799,31 @@ static void labelstat (LexState *ls, TString *name, int line) {
 }
 
 
+/*
+** POBWEB: 'continue' is a forward goto to a label created at the end
+** of the loop body (before 'until' in a repeat loop).
+*/
+static void continuestat (LexState *ls) {
+  int line = ls->linenumber;
+  luaX_next(ls);  /* skip continue */
+  newgotoentry(ls, luaS_newliteral(ls->L, "(continue)"), line,
+               luaK_jump(ls->fs));
+}
+
+
+static void continuelabel (LexState *ls) {
+  TString *name = luaS_newliteral(ls->L, "(continue)");
+  Labellist *gl = &ls->dyd->gt;
+  int i;
+  for (i = ls->fs->bl->firstgoto; i < gl->n; i++) {
+    if (eqstr(gl->arr[i].name, name)) {  /* any pending continue? */
+      createlabel(ls, name, 0, 0);
+      return;
+    }
+  }
+}
+
+
 static void whilestat (LexState *ls, int line) {
   /* whilestat -> WHILE cond DO block END */
   FuncState *fs = ls->fs;
@@ -1477,6 +1836,7 @@ static void whilestat (LexState *ls, int line) {
   enterblock(fs, &bl, 1);
   checknext(ls, TK_DO);
   block(ls);
+  continuelabel(ls);
   luaK_jumpto(fs, whileinit);
   check_match(ls, TK_END, TK_WHILE, line);
   leaveblock(fs);
@@ -1495,6 +1855,7 @@ static void repeatstat (LexState *ls, int line) {
   luaX_next(ls);  /* skip REPEAT */
   statlist(ls);
   check_match(ls, TK_UNTIL, TK_REPEAT, line);
+  continuelabel(ls);
   condexit = cond(ls);  /* read condition (inside scope block) */
   leaveblock(fs);  /* finish scope */
   if (bl2.upval) {  /* upvalues? */
@@ -1555,6 +1916,7 @@ static void forbody (LexState *ls, int base, int line, int nvars, int isgen) {
   luaK_reserveregs(fs, nvars);
   block(ls);
   leaveblock(fs);  /* end of scope for declared variables */
+  continuelabel(ls);
   fixforjump(fs, prep, luaK_getlabel(fs), 0);
   if (isgen) {  /* generic for? */
     luaK_codeABC(fs, OP_TFORCALL, base, 0, nvars);
@@ -1686,11 +2048,12 @@ static void ifstat (LexState *ls, int line) {
 }
 
 
-static void localfunc (LexState *ls) {
+static void localfunc (LexState *ls, int kind) {
   expdesc b;
   FuncState *fs = ls->fs;
   int fvar = fs->nactvar;  /* function's variable index */
-  new_localvar(ls, str_checkname(ls));  /* new local variable */
+  int vidx = new_localvar(ls, str_checkname(ls));  /* new local variable */
+  getlocalvardesc(fs, vidx)->vd.kind = kind;
   adjustlocalvars(ls, 1);  /* enter its scope */
   body(ls, &b, 0, ls->linenumber);  /* function created in next register */
   /* debug information will only see the variable after this point! */
@@ -1723,7 +2086,7 @@ static void checktoclose (FuncState *fs, int level) {
 }
 
 
-static void localstat (LexState *ls) {
+static void localstat (LexState *ls, int isconst) {
   /* stat -> LOCAL NAME ATTRIB { ',' NAME ATTRIB } ['=' explist] */
   FuncState *fs = ls->fs;
   int toclose = -1;  /* index of to-be-closed variable (if any) */
@@ -1734,7 +2097,7 @@ static void localstat (LexState *ls) {
   expdesc e;
   do {
     vidx = new_localvar(ls, str_checkname(ls));
-    kind = getlocalattribute(ls);
+    kind = isconst ? RDKCONST : getlocalattribute(ls);
     getlocalvardesc(fs, vidx)->vd.kind = kind;
     if (kind == RDKTOCLOSE) {  /* to-be-closed? */
       if (toclose != -1)  /* one already present? */
@@ -1792,21 +2155,68 @@ static void funcstat (LexState *ls, int line) {
 }
 
 
+/*
+** POBWEB: compound assignment 'var op= exp' (LuaJIT dialect; no '^=',
+** and 'a ~= b' is xor-assignment). The operator must be followed
+** immediately by '='. Table and key are evaluated only once.
+*/
+static int compoundassign (LexState *ls, expdesc *v) {
+  FuncState *fs = ls->fs;
+  BinOpr op;
+  expdesc estore, e2;
+  int line;
+  if (!vkisvar(v->k))
+    return 0;
+  if (ls->t.token == TK_NE)
+    op = OPR_BXOR;
+  else {
+    op = getbinopr(ls->t.token);
+    switch (op) {
+      case OPR_ADD: case OPR_SUB: case OPR_MUL: case OPR_DIV: case OPR_MOD:
+      case OPR_BAND: case OPR_BOR: case OPR_BXOR: case OPR_SHL: case OPR_SHR:
+      case OPR_SAR: case OPR_CONCAT:
+        break;
+      default: return 0;
+    }
+    if (ls->current != '=')  /* only 'op=' (no space) */
+      error_expected(ls, '=');
+    luaX_next(ls);  /* skip operator */
+  }
+  line = ls->linenumber;
+  luaX_next(ls);  /* skip '=' (or '~=') */
+  check_readonly(ls, v);
+  estore = *v;
+  if (vkisindexed(v->k)) {  /* keep table and key for the store */
+    int freg = fs->freereg;
+    luaK_dischargevars(fs, v);
+    fs->freereg = freg;
+  }
+  luaK_infix(fs, op, v);
+  expr(ls, &e2);
+  luaK_posfix(fs, op, v, &e2, line);
+  luaK_storevar(fs, &estore, v);
+  return 1;
+}
+
+
 static void exprstat (LexState *ls) {
   /* stat -> func | assignment */
   FuncState *fs = ls->fs;
   struct LHS_assign v;
-  suffixedexp(ls, &v.v);
+  int xpc = suffixedexp_nav(ls, &v.v, EXPR_NORES);
   if (ls->t.token == '=' || ls->t.token == ',') { /* stat -> assignment ? */
+    /* safe navigation is incompatible with multiple assignment */
+    check_condition(ls, xpc == NO_JUMP || ls->t.token != ',', "syntax error");
     v.prev = NULL;
     restassign(ls, &v, 1);
   }
-  else {  /* stat -> func */
+  else if (!compoundassign(ls, &v.v)) {  /* stat -> func */
     Instruction *inst;
     check_condition(ls, v.v.k == VCALL, "syntax error");
     inst = &getinstruction(fs, &v.v);
     SETARG_C(*inst, 1);  /* call statement uses no results */
   }
+  luaK_patchtohere(fs, xpc);  /* nil in '?.' skips the whole statement */
 }
 
 
@@ -1879,9 +2289,34 @@ static void statement (LexState *ls) {
     case TK_LOCAL: {  /* stat -> localstat */
       luaX_next(ls);  /* skip LOCAL */
       if (testnext(ls, TK_FUNCTION))  /* local function? */
-        localfunc(ls);
+        localfunc(ls, VDKREG);
       else
-        localstat(ls);
+        localstat(ls, 0);
+      break;
+    }
+    case TK_CONST: {  /* POBWEB: stat -> CONST [FUNCTION] ... (soft kw) */
+      int la = peektoken(ls);
+      if (!(isname(la) || la == TK_FUNCTION)) {
+        exprstat(ls);
+        break;
+      }
+      luaX_next(ls);  /* skip CONST */
+      if (testnext(ls, TK_FUNCTION))
+        localfunc(ls, RDKCONST);
+      else
+        localstat(ls, 1);
+      break;
+    }
+    case TK_CONTINUE: {  /* POBWEB: stat -> CONTINUE (soft keyword) */
+      switch (peektoken(ls)) {
+        case TK_ELSE: case TK_ELSEIF: case TK_END: case TK_UNTIL:
+        case TK_EOS:
+          continuestat(ls);
+          break;
+        default:
+          exprstat(ls);
+          break;
+      }
       break;
     }
     case TK_DBCOLON: {  /* stat -> label */
@@ -1898,7 +2333,11 @@ static void statement (LexState *ls) {
       breakstat(ls);
       break;
     }
-    case TK_GOTO: {  /* stat -> 'goto' NAME */
+    case TK_GOTO: {  /* stat -> 'goto' NAME (soft keyword) */
+      if (!isname(peektoken(ls))) {
+        exprstat(ls);
+        break;
+      }
       luaX_next(ls);  /* skip 'goto' */
       gotostat(ls);
       break;

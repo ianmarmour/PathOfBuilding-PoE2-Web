@@ -20,8 +20,11 @@
 #define FIRST_RESERVED	(UCHAR_MAX + 1)
 
 
+/* POBWEB: in LuaJIT (Lua 5.1) '_ENV' is an ordinary name (dkjson declares
+** 'local _ENV = nil'), so the environment upvalue gets a name that source
+** code cannot spell. */
 #if !defined(LUA_ENV)
-#define LUA_ENV		"_ENV"
+#define LUA_ENV		"(_ENV)"
 #endif
 
 
@@ -35,15 +38,19 @@ enum RESERVED {
   TK_DO, TK_ELSE, TK_ELSEIF, TK_END, TK_FALSE, TK_FOR, TK_FUNCTION,
   TK_GOTO, TK_IF, TK_IN, TK_LOCAL, TK_NIL, TK_NOT, TK_OR, TK_REPEAT,
   TK_RETURN, TK_THEN, TK_TRUE, TK_UNTIL, TK_WHILE,
+  /* POBWEB: LuaJIT 2.1 soft keywords (v3.0 syntax backport) */
+  TK_CONST, TK_CONTINUE,
   /* other terminal symbols */
   TK_IDIV, TK_CONCAT, TK_DOTS, TK_EQ, TK_GE, TK_LE, TK_NE,
   TK_SHL, TK_SHR,
   TK_DBCOLON, TK_EOS,
-  TK_FLT, TK_INT, TK_NAME, TK_STRING
+  TK_FLT, TK_INT, TK_NAME, TK_STRING,
+  /* POBWEB: LuaJIT 2.1 operators: ?. ?? ~>> && || != -> */
+  TK_NAV, TK_COAL, TK_SAR, TK_ANDAND, TK_OROR, TK_NE2, TK_ARROW
 };
 
 /* number of reserved words */
-#define NUM_RESERVED	(cast_int(TK_WHILE-FIRST_RESERVED + 1))
+#define NUM_RESERVED	(cast_int(TK_CONTINUE-FIRST_RESERVED + 1))
 
 
 typedef union {

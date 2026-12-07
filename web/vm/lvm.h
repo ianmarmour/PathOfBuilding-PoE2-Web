@@ -33,7 +33,7 @@
 ** integral values)
 */
 #if !defined(LUA_FLOORN2I)
-#define LUA_FLOORN2I		F2Ieq
+#define LUA_FLOORN2I		F2Itrunc  /* POBWEB: truncate, as LuaJIT */
 #endif
 
 
@@ -42,6 +42,7 @@
  */
 typedef enum {
   F2Ieq,     /* no rounding; accepts only integral values */
+  F2Itrunc,  /* POBWEB: takes the integral part (round toward zero) */
   F2Ifloor,  /* takes the floor of the number */
   F2Iceil    /* takes the ceil of the number */
 } F2Imod;
@@ -96,8 +97,8 @@ typedef enum {
 #define luaV_fastgeti(L,t,k,slot) \
   (!ttistable(t)  \
    ? (slot = NULL, 0)  /* not a table; 'slot' is NULL and result is 0 */  \
-   : (slot = (l_castS2U(k) - 1u < hvalue(t)->alimit) \
-              ? &hvalue(t)->array[k - 1] : luaH_getint(hvalue(t), k), \
+   : (slot = (l_castS2U(k) < hvalue(t)->alimit)  /* POBWEB: 0-based */ \
+              ? &hvalue(t)->array[k] : luaH_getint(hvalue(t), k), \
       !isempty(slot)))  /* result not empty? */
 
 

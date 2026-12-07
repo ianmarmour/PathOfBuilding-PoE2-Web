@@ -57,7 +57,9 @@ typedef enum {
   VRELOC,  /* expression can put result in any register;
               info = instruction pc */
   VCALL,  /* expression is a function call; info = instruction pc */
-  VVARARG  /* vararg expression; info = instruction pc */
+  VVARARG,  /* vararg expression; info = instruction pc */
+  VCALLNAV  /* POBWEB: call guarded by '?.'; info = instruction pc of call,
+               followed by JMP and LOADNIL for the nil path */
 } expkind;
 
 

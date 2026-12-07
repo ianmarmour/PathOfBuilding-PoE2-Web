@@ -652,6 +652,26 @@ static int nilK (FuncState *fs) {
 
 
 /*
+** POBWEB: emit a jump taken iff register 'reg' is (ifnil) / is not
+** (!ifnil) nil. Returns the jump's pc (a jump list).
+*/
+int luaK_jumpifnil (FuncState *fs, int reg, int ifnil) {
+  int k = nilK(fs);
+  if (k <= MAXARG_B)
+    return condjump(fs, OP_EQK, reg, k, 0, ifnil);
+  else {  /* constant index too large for EQK: compare with a register */
+    int tmp = fs->freereg;
+    int j;
+    luaK_reserveregs(fs, 1);
+    luaK_codeABC(fs, OP_LOADNIL, tmp, 0, 0);
+    j = condjump(fs, OP_EQ, reg, tmp, 0, ifnil);
+    fs->freereg--;
+    return j;
+  }
+}
+
+
+/*
 ** Check whether 'i' can be stored in an 'sC' operand. Equivalent to
 ** (0 <= int2sC(i) && int2sC(i) <= MAXARG_C) but without risk of
 ** overflows in the hidden addition inside 'int2sC'.
@@ -722,6 +742,12 @@ void luaK_setreturns (FuncState *fs, expdesc *e, int nresults) {
   Instruction *pc = &getinstruction(fs, e);
   if (e->k == VCALL)  /* expression is an open function call? */
     SETARG_C(*pc, nresults + 1);
+  else if (e->k == VCALLNAV) {  /* POBWEB: CALL; JMP; LOADNIL base 0 */
+    SETARG_C(*pc, nresults + 1);
+    lua_assert(GET_OPCODE(pc[1]) == OP_JMP && GET_OPCODE(pc[2]) == OP_LOADNIL);
+    if (nresults > 1)  /* nil path must provide all results */
+      SETARG_B(pc[2], nresults - 1);
+  }
   else {
     lua_assert(e->k == VVARARG);
     SETARG_C(*pc, nresults + 1);
@@ -752,7 +778,7 @@ static void str2K (FuncState *fs, expdesc *e) {
 ** to be fixed.)
 */
 void luaK_setoneret (FuncState *fs, expdesc *e) {
-  if (e->k == VCALL) {  /* expression is an open function call? */
+  if (e->k == VCALL || e->k == VCALLNAV) {  /* expression is an open function call? */
     /* already returns 1 value */
     lua_assert(GETARG_C(getinstruction(fs, e)) == 2);
     e->k = VNONRELOC;  /* result has fixed position */
@@ -809,7 +835,7 @@ void luaK_dischargevars (FuncState *fs, expdesc *e) {
       e->k = VRELOC;
       break;
     }
-    case VVARARG: case VCALL: {
+    case VVARARG: case VCALL: case VCALLNAV: {
       luaK_setoneret(fs, e);
       break;
     }
@@ -1317,10 +1343,9 @@ void luaK_indexed (FuncState *fs, expdesc *t, expdesc *k) {
 static int validop (int op, TValue *v1, TValue *v2) {
   switch (op) {
     case LUA_OPBAND: case LUA_OPBOR: case LUA_OPBXOR:
-    case LUA_OPSHL: case LUA_OPSHR: case LUA_OPBNOT: {  /* conversion errors */
-      lua_Integer i;
-      return (luaV_tointegerns(v1, &i, LUA_FLOORN2I) &&
-              luaV_tointegerns(v2, &i, LUA_FLOORN2I));
+    case LUA_OPSHL: case LUA_OPSHR: case LUA_OPBNOT: {
+      (void)v1; (void)v2;
+      return 1;  /* POBWEB: any number is valid ('tobit') */
     }
     case LUA_OPDIV: case LUA_OPIDIV: case LUA_OPMOD:  /* division by 0 */
       return (nvalue(v2) != 0);
@@ -1648,11 +1673,17 @@ void luaK_infix (FuncState *fs, BinOpr op, expdesc *v) {
       luaK_exp2nextreg(fs, v);  /* operand must be on the stack */
       break;
     }
+    case OPR_COAL: {  /* POBWEB: 'v ?? e2' */
+      luaK_exp2nextreg(fs, v);  /* result register */
+      v->t = luaK_jumpifnil(fs, v->u.info, 0);  /* skip 'e2' if not nil */
+      freeexp(fs, v);  /* 'e2' goes to the same register */
+      break;
+    }
     case OPR_ADD: case OPR_SUB:
     case OPR_MUL: case OPR_DIV: case OPR_IDIV:
     case OPR_MOD: case OPR_POW:
     case OPR_BAND: case OPR_BOR: case OPR_BXOR:
-    case OPR_SHL: case OPR_SHR: {
+    case OPR_SHL: case OPR_SHR: case OPR_SAR: {
       if (!tonumeral(v, NULL))
         luaK_exp2anyreg(fs, v);
       /* else keep numeral, which may be folded or used as an immediate
@@ -1742,23 +1773,24 @@ void luaK_posfix (FuncState *fs, BinOpr opr,
       codebitwise(fs, opr, e1, e2, line);
       break;
     }
-    case OPR_SHL: {
-      if (isSCint(e1)) {
-        swapexps(e1, e2);
-        codebini(fs, OP_SHLI, e1, e2, 1, line, TM_SHL);  /* I << r2 */
-      }
-      else if (finishbinexpneg(fs, e1, e2, OP_SHRI, line, TM_SHL)) {
-        /* coded as (r1 >> -I) */;
-      }
-      else  /* regular case (two registers) */
-       codebinexpval(fs, opr, e1, e2, line);
+    case OPR_SHL: case OPR_SHR: {
+      /* POBWEB: always two registers (LuaJIT 32-bit shift semantics) */
+      codebinexpval(fs, opr, e1, e2, line);
       break;
     }
-    case OPR_SHR: {
-      if (isSCint(e2))
-        codebini(fs, OP_SHRI, e1, e2, 0, line, TM_SHR);  /* r1 >> I */
-      else  /* regular case (two registers) */
-        codebinexpval(fs, opr, e1, e2, line);
+    case OPR_SAR: {  /* POBWEB: arithmetic shift is OP_SHR with k = 1 */
+      codebinexpval(fs, OPR_SHR, e1, e2, line);
+      SETARG_k(fs->f->code[e1->u.info], 1);
+      break;
+    }
+    case OPR_COAL: {  /* POBWEB */
+      int reg = e1->u.info;
+      luaK_exp2nextreg(fs, e2);
+      lua_assert(e2->u.info == reg);
+      luaK_patchtohere(fs, e1->t);
+      e1->k = VNONRELOC;
+      e1->u.info = reg;
+      e1->t = e1->f = NO_JUMP;
       break;
     }
     case OPR_EQ: case OPR_NE: {
@@ -1789,14 +1821,31 @@ void luaK_fixline (FuncState *fs, int line) {
 }
 
 
-void luaK_settablesize (FuncState *fs, int pc, int ra, int asize, int hsize) {
+void luaK_settablesize (FuncState *fs, int pc, int ra, int asize, int hbits) {
   Instruction *inst = &fs->f->code[pc];
-  int rb = (hsize != 0) ? luaO_ceillog2(hsize) + 1 : 0;  /* hash size */
+  int rb = hbits;  /* POBWEB: hash size in bits, as in LuaJIT's TNEW */
   int extra = asize / (MAXARG_C + 1);  /* higher bits of array size */
   int rc = asize % (MAXARG_C + 1);  /* lower bits of array size */
   int k = (extra > 0);  /* true iff needs extra argument */
   *inst = CREATE_ABCk(OP_NEWTABLE, ra, rb, rc, k);
   *(inst + 1) = CREATE_Ax(OP_EXTRAARG, extra);
+}
+
+
+/*
+** POBWEB: make the OP_NEWTABLE at 'pc' copy the template table k[kidx]
+** (LuaJIT's TDUP).
+*/
+void luaK_settabletemplate (FuncState *fs, int pc, int ra, int kidx) {
+  Instruction *inst = &fs->f->code[pc];
+  *inst = CREATE_ABCk(OP_NEWTABLE, ra, NEWTABLE_TEMPLATE, 0, 0);
+  *(inst + 1) = CREATE_Ax(OP_EXTRAARG, kidx);
+}
+
+
+/* POBWEB: add a template table to the list of constants */
+int luaK_tablek (FuncState *fs, TValue *t) {
+  return addk(fs, t, t);
 }
 
 

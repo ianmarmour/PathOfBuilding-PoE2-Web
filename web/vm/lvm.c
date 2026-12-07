@@ -121,7 +121,17 @@ int luaV_tonumber_ (const TValue *obj, lua_Number *n) {
 ** try to convert a float to an integer, rounding according to 'mode'.
 */
 int luaV_flttointeger (lua_Number n, lua_Integer *p, F2Imod mode) {
-  lua_Number f = l_floor(n);
+  lua_Number f;
+  if (mode == F2Itrunc) {
+    /* POBWEB: LuaJIT's library argument conversion, '(int32_t)n' with
+       x86 semantics: out of range (or NaN) gives INT32_MIN, never fails */
+    if (n >= -2147483648.0 && n < 2147483648.0)
+      *p = (lua_Integer)(int)n;
+    else
+      *p = -2147483647 - 1;
+    return 1;
+  }
+  f = l_floor(n);
   if (n != f) {  /* not an integral value? */
     if (mode == F2Ieq) return 0;  /* fails if mode demands integral value */
     else if (mode == F2Iceil)  /* needs ceil? */
@@ -691,18 +701,17 @@ void luaV_objlen (lua_State *L, StkId ra, const TValue *rb) {
   const TValue *tm;
   switch (ttypetag(rb)) {
     case LUA_VTABLE: {
-      Table *h = hvalue(rb);
-      tm = fasttm(L, h->metatable, TM_LEN);
-      if (tm) break;  /* metamethod? break switch to call it */
-      setivalue(s2v(ra), luaH_getn(h));  /* else primitive len */
+      /* POBWEB: as LuaJIT, '#' ignores '__len' for tables; lengths
+         are floats */
+      setfltvalue(s2v(ra), cast_num(luaH_getn(hvalue(rb))));
       return;
     }
     case LUA_VSHRSTR: {
-      setivalue(s2v(ra), tsvalue(rb)->shrlen);
+      setfltvalue(s2v(ra), cast_num(tsvalue(rb)->shrlen));
       return;
     }
     case LUA_VLNGSTR: {
-      setivalue(s2v(ra), tsvalue(rb)->u.lnglen);
+      setfltvalue(s2v(ra), cast_num(tsvalue(rb)->u.lnglen));
       return;
     }
     default: {  /* try metamethod */
@@ -985,10 +994,9 @@ void luaV_finishOp (lua_State *L) {
   StkId ra = RA(i); \
   TValue *v1 = vRB(i);  \
   TValue *v2 = KC(i);  \
-  lua_Integer i1;  \
-  lua_Integer i2 = ivalue(v2);  \
-  if (tointegerns(v1, &i1)) {  \
-    pc++; setivalue(s2v(ra), op(i1, i2));  \
+  lua_Number n1; lua_Number n2;  \
+  if (tonumberns(v1, n1) && tonumberns(v2, n2)) {  \
+    pc++; setfltvalue(s2v(ra), luaO_bitarith(op, n1, n2, 0));  \
   }}
 
 
@@ -999,9 +1007,9 @@ void luaV_finishOp (lua_State *L) {
   StkId ra = RA(i); \
   TValue *v1 = vRB(i);  \
   TValue *v2 = vRC(i);  \
-  lua_Integer i1; lua_Integer i2;  \
-  if (tointegerns(v1, &i1) && tointegerns(v2, &i2)) {  \
-    pc++; setivalue(s2v(ra), op(i1, i2));  \
+  lua_Number n1; lua_Number n2;  \
+  if (tonumberns(v1, n1) && tonumberns(v2, n2)) {  \
+    pc++; setfltvalue(s2v(ra), luaO_bitarith(op, n1, n2, GETARG_k(i)));  \
   }}
 
 
@@ -1360,20 +1368,30 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
       }
       vmcase(OP_NEWTABLE) {
         StkId ra = RA(i);
-        int b = GETARG_B(i);  /* log2(hash size) + 1 */
-        int c = GETARG_C(i);  /* array size */
+        /* POBWEB: B is the hash size in bits and C the array size, as in
+           LuaJIT's TNEW; B == NEWTABLE_TEMPLATE copies the template table
+           k[Ax] (LuaJIT's TDUP) */
+        int b = GETARG_B(i);
+        int c = GETARG_C(i);
         Table *t;
-        if (b > 0)
-          b = 1 << (b - 1);  /* size is 2^(b - 1) */
-        lua_assert((!TESTARG_k(i)) == (GETARG_Ax(*pc) == 0));
-        if (TESTARG_k(i))  /* non-zero extra argument? */
-          c += GETARG_Ax(*pc) * (MAXARG_C + 1);  /* add it to size */
-        pc++;  /* skip extra argument */
         L->top.p = ra + 1;  /* correct top in case of emergency GC */
-        t = luaH_new(L);  /* memory allocation */
-        sethvalue2s(L, ra, t);
-        if (b != 0 || c != 0)
-          luaH_resize(L, t, c, b);  /* idem */
+        if (b == NEWTABLE_TEMPLATE) {
+          const TValue *kt = k + GETARG_Ax(*pc);
+          pc++;  /* skip extra argument */
+          t = luaH_new(L);  /* memory allocation */
+          sethvalue2s(L, ra, t);
+          luaH_copytemplate(L, t, hvalue(kt));
+        }
+        else {
+          lua_assert((!TESTARG_k(i)) == (GETARG_Ax(*pc) == 0));
+          if (TESTARG_k(i))  /* non-zero extra argument? */
+            c += GETARG_Ax(*pc) * (MAXARG_C + 1);  /* add it to size */
+          pc++;  /* skip extra argument */
+          t = luaH_new(L);  /* memory allocation */
+          sethvalue2s(L, ra, t);
+          if (b != 0 || c != 0)
+            luaH_resize(L, t, c, b);  /* idem */
+        }
         checkGC(L, ra + 1);
         vmbreak;
       }
@@ -1426,15 +1444,15 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         vmbreak;
       }
       vmcase(OP_BANDK) {
-        op_bitwiseK(L, l_band);
+        op_bitwiseK(L, LUA_OPBAND);
         vmbreak;
       }
       vmcase(OP_BORK) {
-        op_bitwiseK(L, l_bor);
+        op_bitwiseK(L, LUA_OPBOR);
         vmbreak;
       }
       vmcase(OP_BXORK) {
-        op_bitwiseK(L, l_bxor);
+        op_bitwiseK(L, LUA_OPBXOR);
         vmbreak;
       }
       vmcase(OP_SHRI) {
@@ -1488,23 +1506,23 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         vmbreak;
       }
       vmcase(OP_BAND) {
-        op_bitwise(L, l_band);
+        op_bitwise(L, LUA_OPBAND);
         vmbreak;
       }
       vmcase(OP_BOR) {
-        op_bitwise(L, l_bor);
+        op_bitwise(L, LUA_OPBOR);
         vmbreak;
       }
       vmcase(OP_BXOR) {
-        op_bitwise(L, l_bxor);
+        op_bitwise(L, LUA_OPBXOR);
         vmbreak;
       }
       vmcase(OP_SHR) {
-        op_bitwise(L, luaV_shiftr);
+        op_bitwise(L, LUA_OPSHR);  /* k = 1: arithmetic shift ('~>>') */
         vmbreak;
       }
       vmcase(OP_SHL) {
-        op_bitwise(L, luaV_shiftl);
+        op_bitwise(L, LUA_OPSHL);
         vmbreak;
       }
       vmcase(OP_MMBIN) {
@@ -1555,9 +1573,9 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
       vmcase(OP_BNOT) {
         StkId ra = RA(i);
         TValue *rb = vRB(i);
-        lua_Integer ib;
-        if (tointegerns(rb, &ib)) {
-          setivalue(s2v(ra), intop(^, ~l_castS2U(0), ib));
+        lua_Number nb;
+        if (tonumberns(rb, nb)) {  /* POBWEB: 32-bit */
+          setfltvalue(s2v(ra), luaO_bitarith(LUA_OPBNOT, nb, nb, 0));
         }
         else
           Protect(luaT_trybinTM(L, rb, rb, ra, TM_BNOT));
@@ -1847,21 +1865,29 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         int n = GETARG_B(i);
         unsigned int last = GETARG_C(i);
         Table *h = hvalue(s2v(ra));
-        if (n == 0)
-          n = cast_int(L->top.p - ra) - 1;  /* get up to the top */
-        else
-          L->top.p = ci->top.p;  /* correct top in case of emergency GC */
-        last += n;
+        int j;
         if (TESTARG_k(i)) {
           last += GETARG_Ax(*pc) * (MAXARG_C + 1);
           pc++;
         }
-        if (last > luaH_realasize(h))  /* needs more space? */
-          luaH_resizearray(L, h, last);  /* preallocate it at once */
-        for (; n > 0; n--) {
-          TValue *val = s2v(ra + n);
-          setobj2t(L, &h->array[last - 1], val);
-          last--;
+        if (n == 0) {
+          n = cast_int(L->top.p - ra) - 1;  /* get up to the top */
+          /* POBWEB: like LuaJIT's TSETM, grow the array part to fit */
+          if (n > 0 && last + n >= luaH_realasize(h))
+            luaH_resizearray(L, h, last + n + 2);
+        }
+        else
+          L->top.p = ci->top.p;  /* correct top in case of emergency GC */
+        /* POBWEB: store in ascending order; keys beyond the array part
+           are inserted one by one, as LuaJIT's TSETB/TSETV do */
+        for (j = 1; j <= n; j++) {
+          TValue *val = s2v(ra + j);
+          unsigned int key = last + j;
+          if (key < h->alimit) {
+            setobj2t(L, &h->array[key], val);
+          }
+          else
+            luaH_setint(L, h, key, val);
           luaC_barrierback(L, obj2gco(h), val);
         }
         vmbreak;

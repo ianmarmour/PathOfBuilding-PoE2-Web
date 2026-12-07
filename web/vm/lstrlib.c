@@ -775,10 +775,8 @@ static int str_find_aux (lua_State *L, int find) {
   const char *s = luaL_checklstring(L, 1, &ls);
   const char *p = luaL_checklstring(L, 2, &lp);
   size_t init = posrelatI(luaL_optinteger(L, 3, 1), ls) - 1;
-  if (init > ls) {  /* start after string's end? */
-    luaL_pushfail(L);  /* cannot find anything */
-    return 1;
-  }
+  if (init > ls)  /* POBWEB: as Lua 5.1/LuaJIT, clamp to string's end */
+    init = ls;
   /* explicit request or no special characters? */
   if (find && (lua_toboolean(L, 4) || nospecials(p, lp))) {
     /* do a plain search */
@@ -889,8 +887,8 @@ static void add_s (MatchState *ms, luaL_Buffer *b, const char *s,
       else
         luaL_addlstring(b, cap, resl);
     }
-    else
-      luaL_error(L, "invalid use of '%c' in replacement string", L_ESC);
+    else  /* POBWEB: as Lua 5.1/LuaJIT, '%x' stands for 'x' */
+      luaL_addchar(b, *p);
     l -= p + 1 - news;
     news = p + 1;
   }
@@ -1180,7 +1178,13 @@ static void addliteral (lua_State *L, luaL_Buffer *b, int arg) {
       addquoted(b, s, len);
       break;
     }
-    case LUA_TNUMBER: {
+    case LUA_TNUMBER: {  /* POBWEB: LuaJIT quotes the number's string */
+      size_t len;
+      const char *s = lua_tolstring(L, arg, &len);
+      addquoted(b, s, len);
+      break;
+    }
+    case LUA_TNONE + 100: {  /* (original 5.4 code, unused) */
       char *buff = luaL_prepbuffsize(b, MAX_ITEM);
       int nb;
       if (!lua_isinteger(L, arg))  /* float? */
@@ -1307,7 +1311,17 @@ static int str_format (lua_State *L) {
         case 'o': case 'x': case 'X':
           flags = L_FMTFLAGSX;
          intcase: {
-          lua_Integer n = luaL_checkinteger(L, arg);
+          /* POBWEB: LuaJIT converts with int64 (uint64 for '%o %x %X')
+             semantics; out of range values give INT64_MIN */
+          lua_Number d = luaL_checknumber(L, arg);
+          lua_Integer n;
+          if (strfrmt[-1] != 'd' && strfrmt[-1] != 'i' &&
+              d >= 9223372036854775808.0 && d < 18446744073709551616.0)
+            n = (lua_Integer)(lua_Unsigned)d;
+          else if (d >= -9223372036854775808.0 && d < 9223372036854775808.0)
+            n = (lua_Integer)d;
+          else
+            n = LUA_MININTEGER;
           checkformat(L, form, flags, 1);
           addlenmod(form, LUA_INTEGER_FRMLEN);
           nb = l_sprintf(buff, maxitem, form, (LUAI_UACINT)n);
@@ -1325,6 +1339,8 @@ static int str_format (lua_State *L) {
           /* FALLTHROUGH */
         case 'e': case 'E': case 'g': case 'G': {
           lua_Number n = luaL_checknumber(L, arg);
+          if (n != n)  /* POBWEB: NaN prints as 'nan', as in LuaJIT */
+            n = l_mathop(fabs)(n);
           checkformat(L, form, L_FMTFLAGSF, 1);
           addlenmod(form, LUA_NUMBER_FRMLEN);
           nb = l_sprintf(buff, maxitem, form, (LUAI_UACNUMBER)n);
