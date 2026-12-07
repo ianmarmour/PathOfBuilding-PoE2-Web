@@ -103,6 +103,22 @@ typedef enum {
 
 
 /*
+** POBWEB: every number is a float, so array indices are floats; this is
+** 'luaV_fastgeti' for a float key 'k' (TValue *) that may index the array
+** part, falling back to 'luaH_get'.
+*/
+#define luaV_fastgetf(L,t,k,slot) \
+  (!ttistable(t)  \
+   ? (slot = NULL, 0)  \
+   : (slot = (fltvalue(k) >= 0 &&  \
+              fltvalue(k) < cast_num(hvalue(t)->alimit) &&  \
+              cast_num(cast_uint(fltvalue(k))) == fltvalue(k))  \
+              ? &hvalue(t)->array[cast_uint(fltvalue(k))]  \
+              : luaH_get(hvalue(t), k), \
+      !isempty(slot)))
+
+
+/*
 ** Finish a fast set operation (when fast get succeeds). In that case,
 ** 'slot' points to the place to put the value.
 */
