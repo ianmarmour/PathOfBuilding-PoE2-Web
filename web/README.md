@@ -3,16 +3,87 @@
 This directory holds everything that makes the desktop application run in a
 web browser. Nothing outside `web/` is modified: `src/`, `runtime/lua/` and
 `spec/` are upstream's files, so merging upstream is a plain `git merge`.
+(The only other additions are the two `web*.yml` workflows in
+`.github/workflows/`.)
+
+The browser runs the same Lua program as the desktop application, on:
 
 | Directory | Contents |
 | --- | --- |
 | `vm/` | The Lua VM: Lua 5.4.7 patched to behave like the LuaJIT build Path of Building uses ([details](vm/README.md)) |
+| `host/` | SimpleGraphic, the native runtime PoB's Lua code is written against, reimplemented in C (rendering, fonts, images, files, sub scripts, curl, zip, console); file names follow SimpleGraphic's (see `host/sg.h`) |
+| `shell/` | The page (`index.html`, `main.js`: input, clipboard, links) and the worker that runs the program (`worker.js`, WebGL 2 renderer `gl.js`, image loading `textures.js`, `decoder.js`) |
+| `tools/` | `pack.py` packs the program files, `serve.py` serves a build locally |
 | `tests/` | Native build of the VM and a busted-compatible runner for upstream's spec suite |
+| `third_party/` | zlib, zstd, stb, bcdec |
+
+## How it runs
+
+* The program runs in a worker, which draws to the page's canvas through an
+  OffscreenCanvas, one frame per display refresh. As natively, a frame
+  whose draw commands equal the previous frame's is not redrawn.
+* Files are laid out as in an installed copy: `/app` holds the program
+  (script and runtime path), `/user/Documents` the user's Documents folder.
+  The program's files, except images, come in one compressed pack at start;
+  images are fetched when first used, and decoded on another worker.
+* User data (builds, settings) is what the desktop version keeps in
+  Documents: here it is kept in the browser's IndexedDB, and saved shortly
+  after each change.
+* Sub scripts (update check, network requests) share the program's thread,
+  taking what is left of each frame.
+
+## Building
+
+Needs [Emscripten](https://emscripten.org) (the version in
+`.github/workflows/web.yml`), Python 3 and a C compiler.
+
+    make -C web              # builds web/dist
+    make -C web serve        # serves it on http://localhost:8080
+
+`web/dist` is a static site: publish it on any web server. The
+`Web build` workflow publishes it to GitHub Pages from the default branch.
+
+URL parameters for diagnostics: `?console` (the program's console output in
+the browser console), `?timing` (startup milestones, and frame rate and
+frame times every 2 s), `?norender` (skip the GPU work, to tell script time
+from rendering time).
+
+## Tests
+
+    make -C web/tests
+    web/tests/run-specs.sh
+
+runs upstream's `spec/System` suite with the port's VM and reports failures
+not listed in `tests/known-failures.txt` (tests that also fail with
+upstream's own LuaJIT and busted setup). `make -C web/tests node` builds the
+VM for Node as the browser runs it (WebAssembly), to run the suite with:
+`web/tests/run-specs.sh web/tests/lua-node.sh`.
 
 ## Updating from upstream
 
-The `dev` branch mirrors upstream. To update, merge it and run the spec
-suite with the VM (`make -C web/tests && web/tests/run-specs.sh`): since the
-port does not modify upstream files, the merge itself cannot conflict, and
-the tests show whether upstream started to depend on something the port
-does not provide yet.
+The `dev` branch mirrors upstream. To update, merge it:
+
+    git fetch https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2.git dev
+    git merge FETCH_HEAD
+    make -C web/tests && web/tests/run-specs.sh
+
+Since the port does not modify upstream files, the merge itself cannot
+conflict, and the tests show whether upstream started to depend on
+something the port does not provide yet. The `Web upstream sync` workflow
+does this every day and opens a pull request with the result.
+
+What can need work after an update:
+
+* A new SimpleGraphic function used by the Lua code: add it in
+  `host/sg_api.c`, following SimpleGraphic's implementation.
+* A new native Lua module required by the Lua code: preload it in
+  `host/sg_main.c` (as `lcurl`, `lzip`, `sha1`).
+* A change in which files ship: `tools/pack.py` follows upstream's
+  `manifest.cfg`, so new program files are picked up as they are.
+
+## Performance
+
+Script time dominates: an idle frame of the passive tree runs about 1.1
+million table lookups. The interpreter runs at about the speed of native
+Lua 5.4. A compiler from Lua bytecode to WebAssembly was tried and gave no
+gain, since the lookups, not instruction dispatch, take the time.

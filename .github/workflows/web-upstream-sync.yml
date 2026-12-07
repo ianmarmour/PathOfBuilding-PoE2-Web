@@ -1,0 +1,59 @@
+# Brings upstream's changes into the port: mirrors upstream's dev branch
+# into this repository's 'dev', merges it into the default branch (the
+# port) on 'upstream-sync', and opens a pull request for it. The port only
+# adds files under web/ (and this workflow), so the merge does not conflict;
+# the pull request's checks (web.yml) show whether the result still works.
+#
+# Scheduled workflows run from the default branch: make the port's branch
+# the repository's default for this to run on its own. Pull requests opened
+# with the workflow's token do not start other workflows: run "Web build"
+# on 'upstream-sync' by hand (or give this workflow a personal token).
+name: Web upstream sync
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+env:
+  UPSTREAM: https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2.git
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Mirror upstream dev
+        run: |
+          git fetch "$UPSTREAM" dev:refs/remotes/upstream/dev
+          git push origin refs/remotes/upstream/dev:refs/heads/dev
+      - name: Merge into the port
+        id: merge
+        run: |
+          base="${{ github.event.repository.default_branch }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B upstream-sync "origin/$base"
+          if ! git merge --no-edit upstream/dev; then
+            echo "::error::Merging upstream conflicts: merge by hand"
+            exit 1
+          fi
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$base")" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git push --force origin upstream-sync
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Open a pull request
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="${{ github.event.repository.default_branch }}"
+          if [ -z "$(gh pr list --head upstream-sync --base "$base" --json number --jq '.[].number')" ]; then
+            gh pr create --head upstream-sync --base "$base" \
+              --title "Merge upstream changes" \
+              --body "Upstream's dev branch merged into the port. The Web build checks run the spec suite on the port's VM and build the browser version."
+          fi

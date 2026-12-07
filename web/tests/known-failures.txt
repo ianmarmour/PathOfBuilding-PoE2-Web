@@ -1,0 +1,25 @@
+# Spec failures that upstream also has under its own test setup (LuaJIT +
+# busted): run-specs.sh reports only failures not listed here. One test per
+# line, as the runner prints it: 'file :: test name'.
+TestCommon_spec.lua :: Common Class creation and use produces an error if its constructor doesn't return the object
+TestCommon_spec.lua :: Common Class creation and use produces error when parent constructors are not called
+TestSocketables_spec.lua :: TestSocketables '(Caster) Staff' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Armour' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Body Armour' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Boots' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Bow' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Caster' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Crossbow' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Focus' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Gloves' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Helmets' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'One Hand Mace' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Quarterstaff' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Sceptre' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Shield' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Spear' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Two Hand Mace' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Wand' runes appear in Items tab
+TestSocketables_spec.lua :: TestSocketables 'Weapon' runes appear in Items tab
+TestTradeQueryRequests_spec.lua :: TradeQueryRequests ProcessQueue does not crash on 401
+TestTradeQueryRequests_spec.lua :: TradeQueryRequests ProcessQueue processes search queue item
