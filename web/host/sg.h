@@ -313,6 +313,7 @@ int ss_YieldIO(lua_State* L, lua_KContext ctx, lua_KFunction k);
 int luaopen_lcurl_safe(lua_State* L);
 int luaopen_lzip(lua_State* L);
 int luaopen_sha1(lua_State* L);
+int luaopen_socket_core(lua_State* L);
 int luaopen_lcurl(lua_State* L);
 
 /* ==================== Utilities ==================== */
@@ -359,5 +360,12 @@ char* js_fetch_url(int reqId);
 void js_fetch_free(int reqId);
 /* Synchronous request, for callers that cannot yield */
 void js_fetch_sync(int reqId);
+
+/* Local servers (sg_socket.c): on = 1 when a server waits for a
+** connection on 'port', 0 when it stops waiting; poll returns the address
+** the user gave for it (malloc'd) or NULL, with *state -1 if the user
+** cancelled */
+void js_socket_listen(int port, int on);
+char* js_socket_poll(int port, int* state);
 
 #endif

@@ -13,7 +13,7 @@ The browser runs the same Lua program as the desktop application, on:
 | `vm/` | The Lua VM: Lua 5.4.7 patched to behave like the LuaJIT build Path of Building uses ([details](vm/README.md)) |
 | `host/` | SimpleGraphic, the native runtime PoB's Lua code is written against, reimplemented in C (rendering, fonts, images, files, sub scripts, curl, zip, console); file names follow SimpleGraphic's (see `host/sg.h`) |
 | `shell/` | The page (`index.html`, `main.js`: input, clipboard, links) and the worker that runs the program (`worker.js`, WebGL 2 renderer `gl.js`, image loading `textures.js`, `decoder.js`) |
-| `tools/` | `pack.py` packs the program files, `serve.py` serves a build locally |
+| `tools/` | `pack.py` packs the program files, `serve.py` serves a build locally, `cors-proxy.js` the network proxy (see below) |
 | `tests/` | Native build of the VM and a busted-compatible runner for upstream's spec suite |
 | `third_party/` | zlib, zstd, stb, bcdec |
 
@@ -63,12 +63,33 @@ refuses is repeated through a CORS proxy when the deployment names one in
     { "corsProxy": "https://proxy.example.com/?url={url}" }
 
 `tools/cors-proxy.js` is such a proxy, for Cloudflare Workers, Deno Deploy
-or Bun. It only forwards to the hosts Path of Building contacts.
+or Bun. It only forwards to the hosts Path of Building contacts. To deploy
+it on Cloudflare (free plan):
 
-Logging in to a Path of Exile account (character import) cannot work in a
-browser: the desktop application receives the login's redirect on a local
-port (`src/LaunchServer.lua`), which pathofexile.com only allows for its
-desktop client.
+    cd web/tools
+    npx wrangler deploy
+
+then set `ALLOWED_ORIGIN` in `wrangler.toml` to the site's origin (for
+example `https://you.github.io`) and deploy again. The `Web build` workflow
+writes `config.json` from the `CORS_PROXY` repository variable (Settings →
+Secrets and variables → Actions → Variables), for example
+`https://pob-cors-proxy.you.workers.dev/?url={url}`.
+
+### Path of Exile account login (character import)
+
+The desktop application logs in by opening pathofexile.com's authorization
+page and receiving the redirect back on a local port
+(`src/LaunchServer.lua`, with LuaSocket). The browser version provides
+LuaSocket's server side (`host/sg_socket.c`): when the program waits for
+that redirect, the page shows a box asking for the address the browser was
+sent to. After logging in, the pathofexile.com tab goes to
+`http://localhost:49082/?code=...`, which does not load; paste that address
+(from the address bar) into the box. If the page may read the clipboard,
+copying the address and returning to the page is enough.
+
+Exchanging the login code for a token needs the CORS proxy
+(`www.pathofexile.com/oauth/token` does not allow requests from web pages);
+the account API itself (`api.pathofexile.com`) is reached directly.
 
 ## Tests
 

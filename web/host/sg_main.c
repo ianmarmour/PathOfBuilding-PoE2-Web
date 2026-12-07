@@ -253,11 +253,6 @@ static int l_panicFunc(lua_State* L)
 
 /* ==================== Modules provided by the host ==================== */
 
-static int l_unavailableModule(lua_State* L)
-{
-	return luaL_error(L, "module '%s' is not available in the browser", lua_tostring(L, 1));
-}
-
 static void preload(lua_State* L, const char* name, lua_CFunction f)
 {
 	luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_PRELOAD_TABLE);
@@ -309,7 +304,7 @@ void ui_OpenLibs(lua_State* L)
 	luaL_openpoblibs(L);
 	preload(L, "lcurl.safe", luaopen_lcurl_safe);
 	preload(L, "lcurl", luaopen_lcurl);
-	preload(L, "socket.core", l_unavailableModule);
+	preload(L, "socket.core", luaopen_socket_core);
 	preload(L, "lzip", luaopen_lzip);
 	preload(L, "sha1", luaopen_sha1);
 	lua_getglobal(L, "package");

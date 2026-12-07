@@ -61,6 +61,7 @@ function fail(message) {
 // ---------- Network requests (lcurl) ----------
 
 const requests = new Map();
+const sockets = new Map();
 let nextRequestId = 1;
 
 function resolveURL(url) {
@@ -98,6 +99,13 @@ function requestInit(req, viaProxy) {
 	if (req.userAgent && viaProxy && !headers.has('X-Pob-User-Agent')) {
 		add('User-Agent', req.userAgent);
 	}
+	if (!viaProxy && req.method !== 'GET' && req.method !== 'HEAD' && isCrossOrigin(req.url)) {
+		// A header that makes the browser ask the server first (preflight):
+		// a server that does not allow other sites then never receives the
+		// request, which can be repeated through the proxy without being
+		// carried out twice (a login code works once, an upload is made once)
+		headers.set('X-Requested-With', 'XMLHttpRequest');
+	}
 	return {
 		method: req.method,
 		headers,
@@ -106,6 +114,14 @@ function requestInit(req, viaProxy) {
 		cache: 'no-store',
 		credentials: 'omit',
 	};
+}
+
+function isCrossOrigin(url) {
+	try {
+		return new URL(url, base).origin !== self.location.origin;
+	} catch {
+		return false;
+	}
 }
 
 function proxied(url) {
@@ -470,6 +486,25 @@ const platform = {
 	openURL(url) {
 		post({ type: 'openURL', url });
 	},
+	// Local servers (sg_socket.c): the page asks for the address the
+	// browser was sent to, which the server would have received
+	socketListen(port, on) {
+		if (on) {
+			sockets.set(port, { url: null, cancelled: false });
+		} else {
+			sockets.delete(port);
+		}
+		post({ type: 'listen', port, on });
+	},
+	socketPoll(port) {
+		const s = sockets.get(port);
+		if (!s) {
+			return { url: null, cancelled: true };
+		}
+		const r = { url: s.url, cancelled: s.cancelled };
+		s.url = null;
+		return r;
+	},
 	setTitle(title) {
 		post({ type: 'title', title });
 	},
@@ -672,6 +707,19 @@ function handleInput(msg) {
 	case 'clipboard':
 		clipboardText = msg.text;
 		break;
+	case 'redirect': {
+		// The address for a local server (socketListen), or a cancel
+		const s = sockets.get(msg.port);
+		if (s) {
+			if (msg.url) {
+				s.url = msg.url;
+			} else {
+				s.cancelled = true;
+			}
+			wake();
+		}
+		break;
+	}
 	case 'closeRequest':
 		if (started && !exited) {
 			Module._pobweb_can_exit();

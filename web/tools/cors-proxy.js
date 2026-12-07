@@ -8,9 +8,11 @@
  *     { "corsProxy": "https://proxy.example.com/?url={url}" }
  *
  * This file is a standard fetch handler (export default { fetch }): deploy
- * it as a Cloudflare Worker, on Deno Deploy, or with Bun. Requests go only
- * to the hosts below (those Path of Building's code contacts), so it is not
- * an open proxy. Set ALLOWED_ORIGIN to the deployment's origin to accept
+ * it as a Cloudflare Worker (from web/tools: npx wrangler deploy, with
+ * wrangler.toml), on Deno Deploy, or with Bun. Requests go only to the hosts
+ * below (those Path of Building's code contacts), so it is not an open
+ * proxy. Set the ALLOWED_ORIGIN variable (wrangler.toml, or the environment)
+ * to the deployment's origin, e.g. https://you.github.io, to accept
  * requests only from it.
  *
  * Headers a web page cannot set (User-Agent, Cookie, Referer) are sent by
@@ -22,20 +24,24 @@ const HOSTS = [
 	'pobb.in', 'poe.ninja', 'maxroll.gg', 'poe2db.tw', 'pastebin.com', 'pastebinp.com',
 	'pobarchives.com', 'poeurl.com',
 ];
-const ALLOWED_ORIGIN = '*';
 const FORWARDED = ['user-agent', 'cookie', 'referer'];
 
-function cors(headers, origin) {
-	headers.set('Access-Control-Allow-Origin', ALLOWED_ORIGIN === '*' ? '*' : origin);
+function allowedOrigin(env) {
+	return (env && env.ALLOWED_ORIGIN) || globalThis.process?.env?.ALLOWED_ORIGIN || '*';
+}
+
+function cors(headers, origin, allowed) {
+	headers.set('Access-Control-Allow-Origin', allowed === '*' ? '*' : origin);
 	headers.set('Access-Control-Expose-Headers', '*');
 	headers.set('Vary', 'Origin');
 	return headers;
 }
 
 export default {
-	async fetch(request) {
+	async fetch(request, env) {
 		const origin = request.headers.get('Origin') || '';
-		if (ALLOWED_ORIGIN !== '*' && origin !== ALLOWED_ORIGIN) {
+		const allowed = allowedOrigin(env);
+		if (allowed !== '*' && origin !== allowed) {
 			return new Response('Origin not allowed', { status: 403 });
 		}
 		if (request.method === 'OPTIONS') {
@@ -45,7 +51,7 @@ export default {
 					'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, HEAD',
 					'Access-Control-Allow-Headers': request.headers.get('Access-Control-Request-Headers') || '*',
 					'Access-Control-Max-Age': '86400',
-				}), origin),
+				}), origin, allowed),
 			});
 		}
 		let target;
@@ -80,6 +86,6 @@ export default {
 		if (res.redirected) {
 			out.set('X-Pob-Final-Url', res.url);
 		}
-		return new Response(res.body, { status: res.status, statusText: res.statusText, headers: cors(out, origin) });
+		return new Response(res.body, { status: res.status, statusText: res.statusText, headers: cors(out, origin, allowed) });
 	},
 };

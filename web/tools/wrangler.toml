@@ -1,0 +1,11 @@
+# Cloudflare Worker for the CORS proxy (cors-proxy.js). From web/tools:
+#   npx wrangler deploy
+# then put the worker's address in the CORS_PROXY repository variable as
+#   https://pob-cors-proxy.<your-subdomain>.workers.dev/?url={url}
+name = "pob-cors-proxy"
+main = "cors-proxy.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+# The site's origin (scheme and host, no path); "*" accepts any site
+ALLOWED_ORIGIN = "*"

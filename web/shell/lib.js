@@ -89,4 +89,14 @@ addToLibrary({
 	js_fetch_sync: (id) => {
 		Module.pob.fetchSync(id);
 	},
+
+	js_socket_listen: (port, on) => {
+		Module.pob.socketListen(port, !!on);
+	},
+	js_socket_poll__deps: ['$pobNewStr'],
+	js_socket_poll: (port, statePtr) => {
+		const r = Module.pob.socketPoll(port);
+		HEAP32[statePtr >> 2] = r.cancelled ? -1 : 0;
+		return pobNewStr(r.url);
+	},
 });

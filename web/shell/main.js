@@ -309,7 +309,7 @@ function sendKeyDown(e, key) {
 }
 
 function onKeyDown(e) {
-	if (e.isComposing) {
+	if (e.isComposing || inLogin(e)) {
 		return;
 	}
 	const key = keyForEvent(e);
@@ -350,7 +350,7 @@ function flushPasteKey() {
 }
 
 function onKeyUp(e) {
-	if (browserKeeps(e)) {
+	if (inLogin(e) || browserKeeps(e)) {
 		return;
 	}
 	const key = keyForEvent(e);
@@ -365,6 +365,9 @@ function onKeyUp(e) {
 }
 
 function onPaste(e) {
+	if (inLogin(e)) {
+		return;
+	}
 	const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
 	e.preventDefault();
 	clipboardText = text;
@@ -408,6 +411,86 @@ async function writeClipboard(text) {
 	canvas.focus({ preventScroll: true });
 }
 
+// ---------- Logins (local servers) ----------
+
+// A pathofexile.com login ends with a redirect to http://localhost:<port>,
+// where the desktop application listens (src/LaunchServer.lua). A page
+// cannot listen there, so the user pastes the address the browser was sent
+// to, and the program's server receives it as that request.
+const login = document.getElementById('login');
+const loginInput = login.querySelector('input');
+const loginError = login.querySelector('.error');
+let loginPort = 0;
+
+function isLoginAddress(text) {
+	try {
+		const u = new URL(text.trim());
+		return (u.hostname === 'localhost' || u.hostname === '127.0.0.1') &&
+			(u.searchParams.has('code') || u.searchParams.has('error'));
+	} catch {
+		return false;
+	}
+}
+
+function showLogin(port, on) {
+	if (!on) {
+		if (port === loginPort) {
+			loginPort = 0;
+			login.hidden = true;
+			canvas.focus({ preventScroll: true });
+		}
+		return;
+	}
+	loginPort = port;
+	loginInput.value = '';
+	loginError.hidden = true;
+	document.getElementById('login-address').textContent = `http://localhost:${port}`;
+	login.hidden = false;
+}
+
+function submitLogin(url) {
+	if (!loginPort) {
+		return;
+	}
+	post({ type: 'redirect', port: loginPort, url });
+	loginPort = 0;
+	login.hidden = true;
+	canvas.focus({ preventScroll: true });
+}
+
+login.querySelector('form').addEventListener('submit', (e) => {
+	e.preventDefault();
+	const text = loginInput.value.trim();
+	if (!isLoginAddress(text)) {
+		loginError.textContent = 'That is not the address of the page the login ended on (it begins with http://localhost and contains "code=").';
+		loginError.hidden = false;
+		return;
+	}
+	submitLogin(text);
+});
+login.querySelector('[data-cancel]').addEventListener('click', () => submitLogin(null));
+
+async function checkClipboardForLogin() {
+	// Coming back from the login: take the address from the clipboard where
+	// the browser allows reading it without asking
+	if (!loginPort || !navigator.permissions || !navigator.clipboard) {
+		return;
+	}
+	try {
+		const state = await navigator.permissions.query({ name: 'clipboard-read' });
+		if (state.state === 'granted') {
+			const text = await navigator.clipboard.readText();
+			if (isLoginAddress(text)) {
+				submitLogin(text.trim());
+			}
+		}
+	} catch { /* not supported */ }
+}
+
+function inLogin(e) {
+	return e.target instanceof Node && login.contains(e.target);
+}
+
 // ---------- Worker ----------
 
 function onWorkerMessage(e) {
@@ -428,6 +511,9 @@ function onWorkerMessage(e) {
 		break;
 	case 'openURL':
 		window.open(msg.url, '_blank', 'noopener');
+		break;
+	case 'listen':
+		showLogin(msg.port, msg.on);
 		break;
 	case 'exit':
 		showExit(msg.message);
@@ -491,7 +577,7 @@ async function start() {
 	window.addEventListener('keydown', onKeyDown);
 	window.addEventListener('keyup', onKeyUp);
 	document.addEventListener('paste', onPaste);
-	window.addEventListener('focus', () => { sendFocus(); refreshClipboard(); });
+	window.addEventListener('focus', () => { sendFocus(); refreshClipboard(); checkClipboardForLogin(); });
 	window.addEventListener('blur', () => {
 		sendFocus();
 		// GLFW releases held keys when the window loses focus

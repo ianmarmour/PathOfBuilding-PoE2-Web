@@ -30,6 +30,15 @@ jobs:
           version: ${{ env.EMSDK_VERSION }}
       - name: Build web/dist
         run: make -C web -j"$(nproc)"
+      - name: Write config.json
+        # The CORS proxy (web/tools/cors-proxy.js) from the CORS_PROXY
+        # repository variable, e.g. https://proxy.example.com/?url={url}
+        env:
+          CORS_PROXY: ${{ vars.CORS_PROXY }}
+        run: |
+          if [ -n "$CORS_PROXY" ]; then
+            python3 -c 'import json, os; print(json.dumps({"corsProxy": os.environ["CORS_PROXY"]}))' > web/dist/config.json
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist

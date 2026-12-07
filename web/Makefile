@@ -12,7 +12,7 @@ BUILD := build
 VM_SRCS := $(wildcard vm/*.c)
 HOST_SRCS := host/sg_main.c host/sg_api.c host/sg_render.c host/sg_font.c \
 	host/sg_texture.c host/sg_console.c host/sg_subscript.c host/sg_curl.c \
-	host/sg_lzip.c host/sg_sha1.c host/sg_util.c host/codec.c
+	host/sg_lzip.c host/sg_sha1.c host/sg_socket.c host/sg_util.c host/codec.c
 ZLIB_SRCS := $(addprefix third_party/zlib/,adler32.c compress.c crc32.c deflate.c \
 	inffast.c inflate.c inftrees.c trees.c uncompr.c zutil.c)
 ZSTD_SRCS := $(wildcard third_party/zstd/common/*.c) $(wildcard third_party/zstd/decompress/*.c)

@@ -53,6 +53,47 @@
 		width: 20em;
 		margin-top: 0.5em;
 	}
+	/* Asks for the address a login was redirected to (see main.js) */
+	#login {
+		position: fixed;
+		left: 50%;
+		top: 3em;
+		transform: translateX(-50%);
+		width: min(40em, calc(100% - 2em));
+		box-sizing: border-box;
+		padding: 0.8em 1em;
+		background: #181818;
+		border: 1px solid #888;
+		color: #ddd;
+		font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+		box-shadow: 0 0.3em 1.5em #000;
+	}
+	#login[hidden] {
+		display: none;
+	}
+	#login p {
+		margin: 0 0 0.6em;
+	}
+	#login form {
+		display: flex;
+		gap: 0.5em;
+	}
+	#login input {
+		flex: 1;
+		min-width: 0;
+		font: inherit;
+		padding: 0.2em 0.4em;
+		background: #000;
+		color: #ddd;
+		border: 1px solid #666;
+	}
+	#login button {
+		font: inherit;
+		padding: 0.2em 1em;
+	}
+	#login .error {
+		color: #e66;
+	}
 </style>
 </head>
 <body>
@@ -62,6 +103,17 @@
 		<div id="status">Loading...</div>
 		<progress id="progress" max="1" hidden></progress>
 	</div>
+</div>
+<div id="login" hidden>
+	<p>Log in on the pathofexile.com page that opened. Afterwards your browser goes to an
+	address beginning with <b id="login-address">http://localhost</b>, which does not load:
+	copy that address from the address bar and paste it here.</p>
+	<form>
+		<input type="text" autocomplete="off" spellcheck="false" placeholder="http://localhost:49082/?code=...">
+		<button type="submit">Continue</button>
+		<button type="button" data-cancel>Cancel</button>
+	</form>
+	<p class="error" hidden></p>
 </div>
 <script type="module" src="main.js"></script>
 </body>
