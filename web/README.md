@@ -99,9 +99,10 @@ page and receiving the redirect back on a local port
 LuaSocket's server side (`host/sg_socket.c`): when the program waits for
 that redirect, the page shows a box asking for the address the browser was
 sent to. After logging in, the pathofexile.com tab goes to
-`http://localhost:49082/?code=...`, which does not load; paste that address
-(from the address bar) into the box. If the page may read the clipboard,
-copying the address and returning to the page is enough.
+`http://localhost:49082/?code=...`, which does not load; copy that address
+from the address bar and paste it into the box (Ctrl+V or its Paste button):
+the login continues by itself. If the page may read the clipboard, copying
+the address and returning to the page is enough.
 
 Exchanging the login code for a token needs the CORS proxy
 (`www.pathofexile.com/oauth/token` does not allow requests from web pages);

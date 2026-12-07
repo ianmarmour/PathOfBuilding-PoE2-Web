@@ -446,6 +446,7 @@ function showLogin(port, on) {
 	loginError.hidden = true;
 	document.getElementById('login-address').textContent = `http://localhost:${port}`;
 	login.hidden = false;
+	loginInput.focus({ preventScroll: true });
 }
 
 function submitLogin(url) {
@@ -469,11 +470,40 @@ login.querySelector('form').addEventListener('submit', (e) => {
 	submitLogin(text);
 });
 login.querySelector('[data-cancel]').addEventListener('click', () => submitLogin(null));
+// Pasting the address is enough: no need to press Continue
+loginInput.addEventListener('paste', (e) => {
+	const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+	if (isLoginAddress(text)) {
+		e.preventDefault();
+		submitLogin(text.trim());
+	}
+});
+login.querySelector('[data-paste]').addEventListener('click', async () => {
+	// Reading the clipboard on a click: the browser may ask first
+	try {
+		const text = await navigator.clipboard.readText();
+		if (isLoginAddress(text)) {
+			submitLogin(text.trim());
+			return;
+		}
+		loginInput.value = text;
+		loginError.textContent = 'The clipboard does not hold the address of the page the login ended on: copy it from that tab\'s address bar.';
+	} catch {
+		loginError.textContent = 'The browser did not allow reading the clipboard: paste the address with Ctrl+V.';
+		loginInput.focus({ preventScroll: true });
+	}
+	loginError.hidden = false;
+});
 
 async function checkClipboardForLogin() {
 	// Coming back from the login: take the address from the clipboard where
-	// the browser allows reading it without asking
-	if (!loginPort || !navigator.permissions || !navigator.clipboard) {
+	// the browser allows reading it without asking, and otherwise be ready
+	// for Ctrl+V
+	if (!loginPort) {
+		return;
+	}
+	loginInput.focus({ preventScroll: true });
+	if (!navigator.permissions || !navigator.clipboard) {
 		return;
 	}
 	try {

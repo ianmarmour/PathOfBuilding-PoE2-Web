@@ -108,9 +108,11 @@
 	<p>Log in on the pathofexile.com page that opened. Afterwards that tab goes to an
 	address beginning with <b id="login-address">http://localhost</b> and shows an error
 	such as &ldquo;Unable to connect&rdquo;: this is expected. Copy the whole address from
-	that tab's address bar, paste it here, and close the tab.</p>
+	that tab's address bar, close the tab, and paste it here (Ctrl+V, or Paste): the
+	login then continues by itself.</p>
 	<form>
 		<input type="text" autocomplete="off" spellcheck="false" placeholder="http://localhost:49082/?code=...">
+		<button type="button" data-paste>Paste</button>
 		<button type="submit">Continue</button>
 		<button type="button" data-cancel>Cancel</button>
 	</form>
