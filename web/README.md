@@ -40,8 +40,12 @@ Needs [Emscripten](https://emscripten.org) (the version in
     make -C web              # builds web/dist
     make -C web serve        # serves it on http://localhost:8080
 
-`web/dist` is a static site: publish it on any web server. The
-`Web build` workflow publishes it to GitHub Pages from the default branch.
+`web/dist` is a static site that works from any path: publish it on any web
+server. The `Web build` workflow publishes it to GitHub Pages (with Pages'
+source set to "GitHub Actions" in the repository settings) on pushes to
+the default branch or to the branch named in the `PAGES_BRANCH` repository
+variable, and when run by hand. The `github-pages` environment must allow
+that branch to deploy.
 
 URL parameters for diagnostics: `?console` (the program's console output in
 the browser console), `?timing` (startup milestones, and frame rate and
