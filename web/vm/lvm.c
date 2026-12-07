@@ -296,6 +296,28 @@ static int floatforloop (StkId ra) {
 ** if 'slot' is NULL, 't' is not a table; otherwise, 'slot' points to
 ** t[k] entry (which must be empty).
 */
+/*
+** POBWEB: the '__index' metamethod of metatable 'mt', or NULL. Most
+** lookups that reach 'luaV_finishget' are of methods and shared fields
+** (PoB's classes, passive tree nodes), so the metatable keeps the slot of
+** its '__index' field, which stays valid until a key is added to the
+** table or its hash part is reallocated (see 'Table.idxslot').
+*/
+l_sinline const TValue *indextm (lua_State *L, Table *mt) {
+  const TValue *tm;
+  if (mt == NULL || (mt->flags & (1u << TM_INDEX)))
+    return NULL;
+  tm = mt->idxslot;
+  if (tm == NULL) {
+    tm = luaT_gettm(mt, TM_INDEX, G(L)->tmname[TM_INDEX]);
+    if (tm == NULL)
+      return NULL;
+    mt->idxslot = tm;
+  }
+  return notm(tm) ? NULL : tm;
+}
+
+
 void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
                       const TValue *slot) {
   int loop;  /* counter to avoid infinite loops */
@@ -303,14 +325,17 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
   for (loop = 0; loop < MAXTAGLOOP; loop++) {
     if (slot == NULL) {  /* 't' is not a table? */
       lua_assert(!ttistable(t));
-      tm = luaT_gettmbyobj(L, t, TM_INDEX);
-      if (l_unlikely(notm(tm)))
+      switch (ttype(t)) {  /* POBWEB: as 'luaT_gettmbyobj' */
+        case LUA_TUSERDATA: tm = indextm(L, uvalue(t)->metatable); break;
+        default: tm = indextm(L, G(L)->mt[ttype(t)]);
+      }
+      if (l_unlikely(tm == NULL))
         luaG_typeerror(L, t, "index");  /* no metamethod */
       /* else will try the metamethod */
     }
     else {  /* 't' is a table */
       lua_assert(isempty(slot));
-      tm = fasttm(L, hvalue(t)->metatable, TM_INDEX);  /* table's metamethod */
+      tm = indextm(L, hvalue(t)->metatable);  /* table's metamethod */
       if (tm == NULL) {  /* no metamethod? */
         setnilvalue(s2v(val));  /* result is nil */
         return;
@@ -1159,6 +1184,45 @@ void luaV_finishOp (lua_State *L) {
 #define vmbreak		break
 
 
+/*
+** POBWEB: 'ra = rb[key]' (short string key) after a miss in table 'rb'
+** ('slot' not NULL) or for a non-table: the common case of a method or
+** field found one '__index' table up is done here, the rest by
+** 'luaV_finishget'.
+*/
+#define getinherited(L,rb,key,rc,ra,slot) {  \
+  const TValue *tm_;  \
+  if (slot == NULL)  /* not a table */  \
+    Protect(luaV_finishget(L, rb, rc, ra, slot));  \
+  else if ((tm_ = indextm(L, hvalue(rb)->metatable)) == NULL)  \
+    setnilvalue(s2v(ra));  /* absent, no '__index' */  \
+  else if (!ttistable(tm_))  \
+    Protect(luaV_finishget(L, rb, rc, ra, slot));  \
+  else if (luaV_fastget(L, tm_, key, slot, luaH_getshortstr))  \
+    { setobj2s(L, ra, slot); }  \
+  else if (indextm(L, hvalue(tm_)->metatable) == NULL)  \
+    setnilvalue(s2v(ra));  /* absent there too */  \
+  else Protect(luaV_finishget(L, tm_, rc, ra, slot)); }
+
+
+/*
+** POBWEB: equality of 't1' and 't2' without a call when no '__eq' or
+** long string comparison is needed: 1 or 0, or -1 to call 'luaV_equalobj'
+*/
+l_sinline int fasteq (const TValue *t1, const TValue *t2) {
+  if (ttypetag(t1) != ttypetag(t2))
+    return (ttype(t1) != ttype(t2)) ? 0 : -1;  /* -1: int and float */
+  switch (ttypetag(t1)) {
+    case LUA_VNIL: case LUA_VFALSE: case LUA_VTRUE: return 1;
+    case LUA_VNUMFLT: return luai_numeq(fltvalue(t1), fltvalue(t2));
+    case LUA_VSHRSTR: return eqshrstr(tsvalue(t1), tsvalue(t2));
+    case LUA_VTABLE: return (hvalue(t1) == hvalue(t2)) ? 1 : -1;
+    case LUA_VLCL: case LUA_VCCL: return gcvalue(t1) == gcvalue(t2);
+    default: return -1;
+  }
+}
+
+
 void luaV_execute (lua_State *L, CallInfo *ci) {
   LClosure *cl;
   TValue *k;
@@ -1312,7 +1376,7 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
           setobj2s(L, ra, slot);
         }
         else
-          Protect(luaV_finishget(L, rb, rc, ra, slot));
+          getinherited(L, rb, key, rc, ra, slot);
         vmbreak;
       }
       vmcase(OP_SETTABUP) {
@@ -1409,7 +1473,14 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         TValue *rc = RKC(i);
         TString *key = tsvalue(rc);  /* key must be a string */
         setobj2s(L, ra + 1, rb);
-        if (luaV_fastget(L, rb, key, slot, luaH_getstr)) {
+        if (l_likely(ttisshrstring(rc))) {  /* POBWEB: method names */
+          if (luaV_fastget(L, rb, key, slot, luaH_getshortstr)) {
+            setobj2s(L, ra, slot);
+          }
+          else
+            getinherited(L, rb, key, rc, ra, slot);
+        }
+        else if (luaV_fastget(L, rb, key, slot, luaH_getstr)) {
           setobj2s(L, ra, slot);
         }
         else
@@ -1629,7 +1700,9 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         StkId ra = RA(i);
         int cond;
         TValue *rb = vRB(i);
-        Protect(cond = luaV_equalobj(L, s2v(ra), rb));
+        cond = fasteq(s2v(ra), rb);  /* POBWEB */
+        if (cond < 0)
+          Protect(cond = luaV_equalobj(L, s2v(ra), rb));
         docondjump();
         vmbreak;
       }
@@ -1645,7 +1718,9 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
         StkId ra = RA(i);
         TValue *rb = KB(i);
         /* basic types do not use '__eq'; we can use raw equality */
-        int cond = luaV_rawequalobj(s2v(ra), rb);
+        int cond = fasteq(s2v(ra), rb);  /* POBWEB */
+        if (cond < 0)
+          cond = luaV_rawequalobj(s2v(ra), rb);
         docondjump();
         vmbreak;
       }

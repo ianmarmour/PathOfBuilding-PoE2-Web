@@ -301,6 +301,7 @@ static void freehash (lua_State *L, Node *node, int lsize, int dummy) {
 
 /* create a new (empty) hash part with 2^hbits nodes, or none */
 static void setnodevector (lua_State *L, Table *t, unsigned int hbits) {
+  t->idxslot = NULL;  /* POBWEB: nodes move */
   if (hbits == 0) {  /* no elements to hash part? */
     t->node = cast(Node *, dummynode);  /* use common 'dummynode' */
     t->lsizenode = 0;
@@ -487,6 +488,7 @@ Table *luaH_new (lua_State *L) {
 void luaH_copytemplate (lua_State *L, Table *t, const Table *kt) {
   unsigned int i;
   lua_assert(t->alimit == 0 && isdummy(t));
+  t->idxslot = NULL;  /* POBWEB */
   if (kt->alimit > 0) {
     t->array = luaM_newvector(L, kt->alimit, TValue);
     for (i = 0; i < kt->alimit; i++)
@@ -522,6 +524,7 @@ void luaH_free (lua_State *L, Table *t) {
 */
 static TValue *newkey (lua_State *L, Table *t, const TValue *key) {
   Node *n = mainpositionTV(t, key);
+  t->idxslot = NULL;  /* POBWEB: nodes may move or be reused */
   if (!isempty(gval(n)) || isdummy(t)) {  /* main position is taken? */
     Node *nodebase = t->node;
     Node *collide, *freenode = t->lastfree;
@@ -638,6 +641,20 @@ const TValue *luaH_getstr (Table *t, TString *key) {
     setsvalue(cast(lua_State *, NULL), &ko, key);
     return getgeneric(t, &ko, 0);
   }
+}
+
+
+/*
+** POBWEB: search function for float keys (all numbers are floats), for
+** the integral ones not in the array part: as 'luaH_get', without the
+** type dispatch
+*/
+const TValue *luaH_getflt (Table *t, const TValue *key) {
+  lua_Number n = fltvalue(key);
+  if (n >= cast_num(LUA_MININTEGER) && n < -cast_num(LUA_MININTEGER) &&
+      cast_num(cast(lua_Integer, n)) == n)
+    return luaH_getint(t, cast(lua_Integer, n));
+  return getgeneric(t, key, 0);  /* NaN or not integral */
 }
 
 

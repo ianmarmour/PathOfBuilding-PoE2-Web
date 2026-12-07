@@ -130,3 +130,10 @@ Script time dominates: an idle frame of the passive tree runs about 1.1
 million table lookups. The interpreter runs at about the speed of native
 Lua 5.4. A compiler from Lua bytecode to WebAssembly was tried and gave no
 gain, since the lookups, not instruction dispatch, take the time.
+
+Most of those lookups miss in the object and continue through its
+metatable's `__index` (methods of PoB's classes, fields of passive tree
+nodes shared by each build's copy). The VM therefore keeps each
+metatable's `__index` slot (`Table.idxslot` in `vm/lobject.h`), and does
+one level of `__index`, absent fields, equality and float keys inline in
+the interpreter loop (marked `POBWEB` in `vm/lvm.c`).

@@ -114,7 +114,7 @@ typedef enum {
               fltvalue(k) < cast_num(hvalue(t)->alimit) &&  \
               cast_num(cast_uint(fltvalue(k))) == fltvalue(k))  \
               ? &hvalue(t)->array[cast_uint(fltvalue(k))]  \
-              : luaH_get(hvalue(t), k), \
+              : luaH_getflt(hvalue(t), k), \
       !isempty(slot)))
 
 

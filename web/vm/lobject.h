@@ -744,6 +744,9 @@ typedef struct Table {
   Node *lastfree;  /* any free position is before this position */
   struct Table *metatable;
   GCObject *gclist;
+  /* POBWEB: as a metatable, its '__index' value slot (or NULL if not
+     looked up since the hash part last changed); see 'luaV_indextm' */
+  const TValue *idxslot;
 } Table;
 
 
