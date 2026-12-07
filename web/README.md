@@ -102,18 +102,37 @@ upstream's own LuaJIT and busted setup). `make -C web/tests node` builds the
 VM for Node as the browser runs it (WebAssembly), to run the suite with:
 `web/tests/run-specs.sh web/tests/lua-node.sh`.
 
+In CI, the suite also runs with LuaJIT in upstream's test image, and the
+tests failing there (upstream's own failures at the time) are not counted
+against the port (`REFERENCE=<failed.txt> web/tests/run-specs.sh`).
+
+    python3 web/tests/check-api.py
+
+checks that every SimpleGraphic function the program calls (as listed in
+upstream's `src/_SimpleGraphic.def.lua`) and every module it requires is
+provided by the port.
+
 ## Updating from upstream
 
-The `dev` branch mirrors upstream. To update, merge it:
+This is automatic: every 15 minutes the `Web upstream sync` workflow
+checks upstream's `dev` branch (mirrored here as `dev`), and when it has
+new commits merges them into the default branch and pushes the merge. It
+then runs the `Web build` checks (API check, spec suite, build) on the
+merged commit and, when they pass, publishes the site. The port does not
+modify upstream's files, so a merge never needs a person: in a conflict,
+upstream's version is taken for its files and the port's for `web/` and
+the `web*.yml` workflows.
+
+When the checks fail, the branch still has upstream's changes, the site
+stays at the last version that passed, and an issue titled "Upstream sync:
+checks failing" links to the failing run; the next merge whose checks
+pass closes it. The workflow can also be run by hand (Actions → Web
+upstream sync → Run workflow). By hand, the same update is:
 
     git fetch https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2.git dev
     git merge FETCH_HEAD
+    python3 web/tests/check-api.py
     make -C web/tests && web/tests/run-specs.sh
-
-Since the port does not modify upstream files, the merge itself cannot
-conflict, and the tests show whether upstream started to depend on
-something the port does not provide yet. The `Web upstream sync` workflow
-does this every day and opens a pull request with the result.
 
 What can need work after an update:
 

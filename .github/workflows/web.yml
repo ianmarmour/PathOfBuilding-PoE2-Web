@@ -1,30 +1,82 @@
-# Browser version (web/): runs upstream's spec suite on the port's Lua VM,
-# builds web/dist, and publishes it to GitHub Pages (see the deploy job).
+# Browser version (web/): checks that the port provides what upstream's
+# code uses, runs upstream's spec suite on the port's Lua VM, builds
+# web/dist, and publishes it to GitHub Pages (see the deploy job).
+# Also run by the upstream sync workflow (web-upstream-sync.yml) on each
+# merge of upstream's changes, before they go live.
 name: Web build
 on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test, build and publish
+        type: string
+        required: true
+      deploy:
+        description: Publish to GitHub Pages when the checks pass
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: web-${{ github.ref }}
-  cancel-in-progress: true
+  group: web-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ !inputs.ref }}
 env:
   EMSDK_VERSION: 7.0.3
 jobs:
-  specs:
+  api:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: SimpleGraphic API and native modules
+        run: python3 web/tests/check-api.py
+  reference:
+    # Upstream's spec suite with upstream's LuaJIT and test image: the tests
+    # failing there fail because of upstream's code, not the port
+    runs-on: ubuntu-latest
+    container: ghcr.io/pathofbuildingcommunity/pathofbuilding-tests:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Run spec/System with LuaJIT
+        run: |
+          # exits with failure when upstream's tests fail: those are the
+          # failures to record
+          web/tests/run-specs.sh "$(command -v luajit)" /tmp/reference || true
+          grep -q '^PASS ' /tmp/reference/*.log  # the suite did run
+          touch /tmp/reference/failed.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference-failures
+          path: /tmp/reference/failed.txt
+  specs:
+    needs: reference
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: reference-failures
+          path: /tmp/reference
       - name: Build the VM
         run: make -C web/tests build/lua
       - name: Run spec/System
+        env:
+          REFERENCE: /tmp/reference/failed.txt
         run: web/tests/run-specs.sh web/tests/build/lua
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: ${{ env.EMSDK_VERSION }}
@@ -43,14 +95,17 @@ jobs:
         with:
           path: web/dist
   deploy:
-    # Publishes from the default branch, from the branch named in the
-    # PAGES_BRANCH repository variable, or from any branch run by hand
+    # Publishes when called with deploy (upstream sync), and otherwise from
+    # the default branch, from the branch named in the PAGES_BRANCH
+    # repository variable, or from any branch run by hand
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && (
-        github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
-        (vars.PAGES_BRANCH != '' && github.ref == format('refs/heads/{0}', vars.PAGES_BRANCH))))
-    needs: [specs, build]
+      inputs.deploy ||
+      (!inputs.ref && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && (
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+          (vars.PAGES_BRANCH != '' && github.ref == format('refs/heads/{0}', vars.PAGES_BRANCH))))))
+    needs: [api, specs, build]
     runs-on: ubuntu-latest
     permissions:
       pages: write

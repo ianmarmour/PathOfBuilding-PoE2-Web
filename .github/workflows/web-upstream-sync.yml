@@ -1,59 +1,159 @@
-# Brings upstream's changes into the port: mirrors upstream's dev branch
-# into this repository's 'dev', merges it into the default branch (the
-# port) on 'upstream-sync', and opens a pull request for it. The port only
-# adds files under web/ (and this workflow), so the merge does not conflict;
-# the pull request's checks (web.yml) show whether the result still works.
+# Keeps the port up to date with upstream: every 15 minutes, checks
+# upstream's dev branch, and when it has new commits merges them into the
+# default branch (the port) and pushes the merge. The "Web build" checks
+# then run on the merged commit, and when they pass the site is published.
 #
-# Scheduled workflows run from the default branch: make the port's branch
-# the repository's default for this to run on its own. Pull requests opened
-# with the workflow's token do not start other workflows: run "Web build"
-# on 'upstream-sync' by hand (or give this workflow a personal token).
+# The merge cannot need a person: the port only adds files under web/ and
+# its own workflows, so in a conflict upstream's version is taken for every
+# other file and the port's for its own. If the checks fail (upstream
+# started to use something the port does not provide yet, see
+# web/tests/check-api.py), the branch still has upstream's changes, the
+# site stays at the last version that passed, and an issue titled
+# "Upstream sync: checks failing" says what failed; the next merge whose
+# checks pass closes it.
+#
+# Scheduled workflows run from the default branch: the port's branch must
+# be the repository's default. GitHub pauses schedules after 60 days
+# without activity in the repository; each merge counts as activity.
 name: Web upstream sync
 on:
   schedule:
-    - cron: '17 5 * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 permissions:
   contents: write
-  pull-requests: write
+concurrency:
+  group: web-upstream-sync
+  cancel-in-progress: false
 env:
   UPSTREAM: https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2.git
 jobs:
-  sync:
+  merge:
     runs-on: ubuntu-latest
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+      sha: ${{ steps.merge.outputs.sha }}
+      upstream: ${{ steps.merge.outputs.upstream }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Mirror upstream dev
-        run: |
-          git fetch "$UPSTREAM" dev:refs/remotes/upstream/dev
-          git push origin refs/remotes/upstream/dev:refs/heads/dev
-      - name: Merge into the port
+      - name: Merge upstream's dev branch
         id: merge
-        run: |
-          base="${{ github.event.repository.default_branch }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B upstream-sync "origin/$base"
-          if ! git merge --no-edit upstream/dev; then
-            echo "::error::Merging upstream conflicts: merge by hand"
-            exit 1
-          fi
-          if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$base")" ]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            git push --force origin upstream-sync
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Open a pull request
-        if: steps.merge.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          # Merge commits are made in the maintainer's name (the SYNC_AUTHOR_NAME
+          # and SYNC_AUTHOR_EMAIL repository variables change it)
+          GIT_AUTHOR_NAME: ${{ vars.SYNC_AUTHOR_NAME || 'Ian Armour' }}
+          GIT_AUTHOR_EMAIL: ${{ vars.SYNC_AUTHOR_EMAIL || '12246835+ianmarmour@users.noreply.github.com' }}
+          GIT_COMMITTER_NAME: ${{ vars.SYNC_AUTHOR_NAME || 'Ian Armour' }}
+          GIT_COMMITTER_EMAIL: ${{ vars.SYNC_AUTHOR_EMAIL || '12246835+ianmarmour@users.noreply.github.com' }}
         run: |
-          base="${{ github.event.repository.default_branch }}"
-          if [ -z "$(gh pr list --head upstream-sync --base "$base" --json number --jq '.[].number')" ]; then
-            gh pr create --head upstream-sync --base "$base" \
-              --title "Merge upstream changes" \
-              --body "Upstream's dev branch merged into the port. The Web build checks run the spec suite on the port's VM and build the browser version."
+          set -euo pipefail
+          git fetch --no-tags "$UPSTREAM" dev:refs/remotes/upstream/dev
+          upstream=$(git rev-parse upstream/dev)
+          echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
+          # Mirror upstream's dev branch as 'dev'
+          git push --force origin refs/remotes/upstream/dev:refs/heads/dev
+
+          # Files of the port: on a conflict, its version wins; upstream's
+          # wins for every other file (the port does not change them)
+          ours() {
+            case "$1" in
+              web/*|.github/workflows/web.yml|.github/workflows/web-upstream-sync.yml) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          merge() {
+            if git merge --no-edit -m "Merge upstream dev ($(git rev-parse --short upstream/dev))" upstream/dev; then
+              return 0
+            fi
+            local conflicts f side
+            mapfile -d '' conflicts < <(git diff --name-only --diff-filter=U -z)
+            for f in "${conflicts[@]}"; do
+              if ours "$f"; then side=--ours; else side=--theirs; fi
+              if git checkout "$side" -- "$f" 2>/dev/null; then
+                git add -- "$f"
+              else  # deleted on that side
+                git rm -q -- "$f"
+              fi
+            done
+            if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+              echo "::error::Could not resolve the merge"
+              git diff --name-only --diff-filter=U
+              exit 1
+            fi
+            git commit --no-edit
+          }
+
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin "$BASE"
+            git checkout -q -B "$BASE" "origin/$BASE"
+            if git merge-base --is-ancestor upstream/dev HEAD; then
+              echo "Up to date with upstream $(git rev-parse --short upstream/dev)"
+              echo "merged=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            merge
+            if git push origin "HEAD:refs/heads/$BASE"; then
+              echo "merged=true" >> "$GITHUB_OUTPUT"
+              echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+              git log -1 --format='Merged: %h %s'
+              exit 0
+            fi
+            echo "The branch moved during the merge; merging again"
+          done
+          exit 1
+
+  checks:
+    # Tests, builds and publishes the merged commit (pushes made by a
+    # workflow do not start other workflows, so "Web build" is called here)
+    needs: merge
+    if: needs.merge.outputs.merged == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/web.yml
+    with:
+      ref: ${{ needs.merge.outputs.sha }}
+      deploy: true
+
+  report:
+    # Opens an issue when a sync fails, closes it when one passes again
+    needs: [merge, checks]
+    if: always() && (needs.merge.result == 'failure' || needs.checks.result == 'failure' || needs.checks.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TITLE: 'Upstream sync: checks failing'
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      FAILED: ${{ needs.merge.result == 'failure' || needs.checks.result == 'failure' }}
+      MERGE_RESULT: ${{ needs.merge.result }}
+      SHA: ${{ needs.merge.outputs.sha }}
+      UPSTREAM_SHA: ${{ needs.merge.outputs.upstream }}
+    steps:
+      - name: Open, update or close the issue
+        run: |
+          set -euo pipefail
+          number=$(gh api "repos/$REPO/issues?state=open&per_page=100" \
+            --jq "[.[] | select(.pull_request == null and .title == \"$TITLE\")][0].number // empty")
+          if [ "$FAILED" = "true" ]; then
+            if [ "$MERGE_RESULT" = "failure" ]; then
+              what="Merging upstream's dev branch failed."
+            else
+              what="Upstream's changes (upstream ${UPSTREAM_SHA:0:7}) are merged as ${SHA:0:7}, but the Web build checks fail, so the site was not updated."
+            fi
+            body="$what See $RUN_URL for the failing step. The next merge of upstream's changes whose checks pass closes this issue."
+            if [ -n "$number" ]; then
+              gh api "repos/$REPO/issues/$number/comments" -f body="$body" > /dev/null
+            else
+              gh api "repos/$REPO/issues" -f title="$TITLE" -f body="$body" > /dev/null
+            fi
+          elif [ -n "$number" ]; then
+            gh api "repos/$REPO/issues/$number/comments" -f body="Fixed: upstream ${UPSTREAM_SHA:0:7} merged as ${SHA:0:7} and published ($RUN_URL)." > /dev/null
+            gh api -X PATCH "repos/$REPO/issues/$number" -f state=closed > /dev/null
           fi
