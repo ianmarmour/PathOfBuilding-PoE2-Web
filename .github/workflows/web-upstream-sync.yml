@@ -118,6 +118,7 @@ jobs:
     with:
       ref: ${{ needs.merge.outputs.sha }}
       deploy: true
+    secrets: inherit  # the Cloudflare API token, when the site is published there
 
   report:
     # Opens an issue when a sync fails, closes it when one passes again

@@ -16,14 +16,14 @@ const PER_WORKER = 8;
 
 export class TextureLoader {
 	/*
-	 * opts: { renderer, workers, source(path) -> { url } | { bytes } | null,
+	 * opts: { renderer, workers, source(path) -> { urls } | { bytes } | null,
 	 *         onEvent(id, status, width, height, layers, error) }
 	 */
 	constructor(opts) {
 		this.renderer = opts.renderer;
 		this.source = opts.source;
 		this.onEvent = opts.onEvent;
-		this.queue = [];               // waiting: { id, path, flags, pri, seq, url? }
+		this.queue = [];               // waiting: { id, path, flags, pri, seq }
 		this.inFlight = new Map();     // id -> request (prefetches: 'pre:' + key)
 		this.prefetched = new Map();   // key -> prefetch { key, url, req, result, sent }
 		this.seq = 0;
@@ -38,17 +38,17 @@ export class TextureLoader {
 	}
 
 	/* Fetches and decodes an image the program is expected to ask for */
-	prefetch(path, flags, url) {
+	prefetch(path, flags, urls) {
 		const key = `${flags}|${path}`;
 		if (this.prefetched.has(key)) {
 			return;
 		}
-		const pre = { key, url, req: null, result: null };
+		const pre = { key, urls: urls.join(' '), req: null, result: null };
 		this.prefetched.set(key, pre);
 		// Sent at once, past the limit on requests per worker: the workers
 		// download them while the program starts
 		const worker = this.workers[this.seq++ % this.workers.length];
-		this.send(worker, { id: `pre:${key}`, path, flags, pre }, { url });
+		this.send(worker, { id: `pre:${key}`, path, flags, pre }, { urls });
 	}
 
 	/* Forgets prefetched images that the program has not asked for */
@@ -81,7 +81,7 @@ export class TextureLoader {
 		if (pre) {
 			this.prefetched.delete(key);
 			const src = this.source(path);
-			if (src && src.url === pre.url && !(pre.result && pre.result.error)) {
+			if (src && src.urls && src.urls.join(' ') === pre.urls && !(pre.result && pre.result.error)) {
 				// Already fetched or on its way: handed over when decoded
 				const req = { id, path, flags, pri };
 				this.inFlight.set(id, req);
@@ -178,7 +178,7 @@ export class TextureLoader {
 			msg.bytes = src.bytes;
 			worker.postMessage(msg, [src.bytes.buffer]);
 		} else {
-			msg.url = src.url;
+			msg.urls = src.urls;
 			worker.postMessage(msg);
 		}
 	}

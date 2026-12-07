@@ -45,11 +45,27 @@ Needs [Emscripten](https://emscripten.org) (the version in
     make -C web serve        # serves it on http://localhost:8080
 
 `web/dist` is a static site that works from any path: publish it on any web
-server. The `Web build` workflow publishes it to GitHub Pages (with Pages'
-source set to "GitHub Actions" in the repository settings) on pushes to
-the default branch or to the branch named in the `PAGES_BRANCH` repository
-variable, and when run by hand. The `github-pages` environment must allow
-that branch to deploy.
+server. Images larger than 20 MiB are served in parts (`<name>.part0`, ...;
+some hosts limit the size of a file), which the page fetches at once and
+joins.
+
+The `Web build` workflow publishes it on pushes to the default branch or to
+the branch named in the `PAGES_BRANCH` repository variable, and when run by
+hand (and the upstream sync publishes each merge whose checks pass):
+
+* To **Cloudflare** when the `CLOUDFLARE_ACCOUNT_ID` repository variable is
+  set: a Worker with the site as static assets on the custom domain in
+  `wrangler.toml` (pathofbuilding.dev), with the CORS proxy at `/proxy` on
+  the same origin (`tools/site-worker.js`). This fits Cloudflare's free
+  plan: static asset requests are free and unlimited, and only proxied
+  requests run the Worker (100,000 a day are free). It needs an API token
+  in the `CLOUDFLARE_API_TOKEN` repository secret, made from the "Edit
+  Cloudflare Workers" template with the domain's zone included. By hand:
+  `npx wrangler@4 deploy --config web/wrangler.toml` after writing
+  `{"corsProxy":"/proxy?url={url}"}` to `web/dist/config.json`.
+* Otherwise to **GitHub Pages** (with Pages' source set to "GitHub Actions"
+  in the repository settings). The `github-pages` environment must allow
+  that branch to deploy.
 
 URL parameters for diagnostics: `?console` (the program's console output in
 the browser console), `?timing` (startup milestones, and frame rate and
@@ -62,7 +78,8 @@ The program's requests (build import and sharing sites, trade,
 pathofexile.com) go out with `fetch`, so the browser's cross-origin rules
 apply, which the desktop application does not have. A request the browser
 refuses is repeated through a CORS proxy when the deployment names one in
-`config.json`, next to `index.html`:
+`config.json`, next to `index.html` (on Cloudflare, the deployment has its
+own at `/proxy`, and nothing below needs doing):
 
     { "corsProxy": "https://proxy.example.com/?url={url}" }
 

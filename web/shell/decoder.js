@@ -2,7 +2,8 @@
  * Decode worker: fetches and decodes images with codec.wasm (the decoder of
  * the host, web/host/codec.c), off the thread that runs the program.
  *
- * Request:  { id, url | bytes, name, flags, maxDim, bc7, s3tc }
+ * Request:  { id, urls | bytes, name, flags, maxDim, bc7, s3tc }  (urls: the
+ *           file, or its parts in order)
  * Response: { id, error } or { id, format, srgb, width, height, layers,
  *             levels, levelSizes, data (ArrayBuffer, transferred) }
  *
@@ -20,11 +21,23 @@ let wake = null;           // resolves the wait for a download
 
 function download(item) {
 	const req = item.req;
-	const got = req.bytes ? Promise.resolve(req.bytes) : fetch(req.url).then(async (res) => {
+	const got = req.bytes ? Promise.resolve(req.bytes) : Promise.all(req.urls.map(async (url) => {
+		const res = await fetch(url);
 		if (!res.ok) {
 			throw new Error(`HTTP ${res.status}`);
 		}
 		return new Uint8Array(await res.arrayBuffer());
+	})).then((parts) => {
+		if (parts.length === 1) {
+			return parts[0];
+		}
+		const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+		let offset = 0;
+		for (const p of parts) {
+			bytes.set(p, offset);
+			offset += p.length;
+		}
+		return bytes;
 	});
 	got.then((bytes) => {
 		item.bytes = bytes;

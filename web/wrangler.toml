@@ -1,0 +1,23 @@
+# The site on Cloudflare Workers (free plan): web/dist as static assets on
+# the custom domain below, with the CORS proxy at /proxy (tools/site-worker.js).
+# The "Web build" workflow deploys it when the CLOUDFLARE_ACCOUNT_ID
+# repository variable is set (see README.md). By hand, after make:
+#   npx wrangler@4 deploy --config web/wrangler.toml
+name = "pathofbuilding"
+main = "tools/site-worker.js"
+compatibility_date = "2026-12-01"
+# Only the custom domain: one origin, so one copy of the user's data
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "pathofbuilding.dev", custom_domain = true },
+]
+
+[assets]
+directory = "dist"
+binding = "ASSETS"
+run_worker_first = ["/proxy"]
+
+[vars]
+# Requests to the proxy are accepted only from the site
+ALLOWED_ORIGIN = "https://pathofbuilding.dev"

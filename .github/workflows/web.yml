@@ -97,14 +97,17 @@ jobs:
   deploy:
     # Publishes when called with deploy (upstream sync), and otherwise from
     # the default branch, from the branch named in the PAGES_BRANCH
-    # repository variable, or from any branch run by hand
+    # repository variable, or from any branch run by hand: to GitHub Pages,
+    # or to Cloudflare (next job) when the CLOUDFLARE_ACCOUNT_ID repository
+    # variable is set
     if: >-
-      inputs.deploy ||
+      vars.CLOUDFLARE_ACCOUNT_ID == '' &&
+      (inputs.deploy ||
       (!inputs.ref && (
         github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'push' && (
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
-          (vars.PAGES_BRANCH != '' && github.ref == format('refs/heads/{0}', vars.PAGES_BRANCH))))))
+          (vars.PAGES_BRANCH != '' && github.ref == format('refs/heads/{0}', vars.PAGES_BRANCH)))))))
     needs: [api, specs, build]
     runs-on: ubuntu-latest
     permissions:
@@ -116,3 +119,43 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+  deploy-cloudflare:
+    # The site on Cloudflare Workers (web/wrangler.toml: static assets and
+    # the CORS proxy at /proxy, on the custom domain), with the account in
+    # the CLOUDFLARE_ACCOUNT_ID variable and an API token in the
+    # CLOUDFLARE_API_TOKEN secret; published when the Pages job would be
+    if: >-
+      vars.CLOUDFLARE_ACCOUNT_ID != '' &&
+      (inputs.deploy ||
+      (!inputs.ref && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && (
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+          (vars.PAGES_BRANCH != '' && github.ref == format('refs/heads/{0}', vars.PAGES_BRANCH)))))))
+    needs: [api, specs, build]
+    runs-on: ubuntu-latest
+    environment:
+      name: cloudflare
+      url: https://pathofbuilding.dev
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          # web/tools, and the files directly in web/ (wrangler.toml)
+          sparse-checkout: web/tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+          path: /tmp/site
+      - name: Unpack web/dist
+        run: |
+          mkdir -p web/dist
+          tar -xf /tmp/site/artifact.tar -C web/dist
+          # The proxy is on the site's own origin
+          echo '{"corsProxy":"/proxy?url={url}"}' > web/dist/config.json
+          printf '.shell\n.pack\n' > web/dist/.assetsignore
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy --config web/wrangler.toml

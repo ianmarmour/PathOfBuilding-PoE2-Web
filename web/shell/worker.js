@@ -259,9 +259,15 @@ function appName(path) {
 	return parts.slice(1).join('/');
 }
 
-function lazyURL(name) {
+/* The URLs of a file fetched on demand: one, or its parts in order (a large
+ * file is served in parts, see PART_SIZE in tools/pack.py) */
+function lazyURLs(name) {
 	const entry = index.lazy[name];
-	return new URL(`app/${name.split('/').map(encodeURIComponent).join('/')}?v=${entry[4]}`, base).href;
+	const path = `app/${name.split('/').map(encodeURIComponent).join('/')}`;
+	if (!entry[5]) {
+		return [new URL(`${path}?v=${entry[4]}`, base).href];
+	}
+	return Array.from({ length: entry[5] }, (_, i) => new URL(`${path}.part${i}?v=${entry[4]}`, base).href);
 }
 
 function lazyNode(path) {
@@ -281,21 +287,30 @@ function loadLazy(node) {
 	if (!lazy) {
 		return;
 	}
-	const xhr = new XMLHttpRequest();
-	xhr.open('GET', lazy.url, false);
-	xhr.responseType = 'arraybuffer';
-	xhr.send(null);
-	if (xhr.status < 200 || xhr.status >= 300) {
-		throw new Module.FS.ErrnoError(29);   // EIO
+	const contents = new Uint8Array(lazy.size);
+	let offset = 0;
+	for (const url of lazy.urls) {
+		const xhr = new XMLHttpRequest();
+		xhr.open('GET', url, false);
+		xhr.responseType = 'arraybuffer';
+		xhr.send(null);
+		if (xhr.status < 200 || xhr.status >= 300 || offset + xhr.response.byteLength > lazy.size) {
+			throw new Module.FS.ErrnoError(29);   // EIO
+		}
+		contents.set(new Uint8Array(xhr.response), offset);
+		offset += xhr.response.byteLength;
 	}
-	node.contents = new Uint8Array(xhr.response);
-	node.usedBytes = node.contents.length;
+	if (offset !== lazy.size) {
+		throw new Module.FS.ErrnoError(29);
+	}
+	node.contents = contents;
+	node.usedBytes = contents.length;
 	node.pobLazy = null;
 }
 
-function createLazyFile(FS, path, size, url) {
+function createLazyFile(FS, path, size, urls) {
 	const node = FS.create(path, 0o100666);
-	node.pobLazy = { url, size };
+	node.pobLazy = { urls, size };
 	node.usedBytes = size;
 	node.contents = null;
 	const memfsStream = node.stream_ops;
@@ -388,7 +403,7 @@ function unpackCore(FS, pack) {
 			FS.mkdirTree(dir);
 			dirs.add(dir);
 		}
-		createLazyFile(FS, path, info[0], lazyURL(name));
+		createLazyFile(FS, path, info[0], lazyURLs(name));
 	}
 }
 
@@ -841,7 +856,7 @@ async function init(msg) {
 		source(path) {
 			const name = appName(path);
 			if (name !== null && name in index.lazy && lazyNode(`${APP}/${name}`)) {
-				return { url: lazyURL(name) };
+				return { urls: lazyURLs(name) };
 			}
 			try {
 				const data = Module.FS.readFile(path);
@@ -876,7 +891,7 @@ async function init(msg) {
 		for (const [path, flags] of list) {
 			const name = appName(path);
 			if (name !== null && name in index.lazy) {
-				loader.prefetch(path, flags, lazyURL(name));
+				loader.prefetch(path, flags, lazyURLs(name));
 			}
 		}
 		timing(`prefetching ${list.length} images`);

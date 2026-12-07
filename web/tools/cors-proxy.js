@@ -13,7 +13,8 @@
  * below (those Path of Building's code contacts), so it is not an open
  * proxy. Set the ALLOWED_ORIGIN variable (wrangler.toml, or the environment)
  * to the deployment's origin, e.g. https://you.github.io, to accept
- * requests only from it.
+ * requests only from it. tools/site-worker.js serves it with the site
+ * itself, at /proxy on the site's own origin.
  *
  * Headers a web page cannot set (User-Agent, Cookie, Referer) are sent by
  * the page as X-Pob-<name> and forwarded under their own names.
@@ -41,7 +42,10 @@ export default {
 	async fetch(request, env) {
 		const origin = request.headers.get('Origin') || '';
 		const allowed = allowedOrigin(env);
-		if (allowed !== '*' && origin !== allowed) {
+		// (a same-origin GET carries no Origin header: served with the site,
+		// see site-worker.js)
+		const sameOrigin = !origin && request.headers.get('Sec-Fetch-Site') === 'same-origin';
+		if (allowed !== '*' && origin !== allowed && !sameOrigin) {
 			return new Response('Origin not allowed', { status: 403 });
 		}
 		if (request.method === 'OPTIONS') {
@@ -71,6 +75,10 @@ export default {
 			} else if (n === 'content-type' || n === 'accept' || n === 'authorization' || n === 'x-requested-with') {
 				headers.set(n, value);
 			}
+		}
+		if (!headers.has('user-agent')) {
+			// As curl, which always sends one (some sites refuse requests without)
+			headers.set('user-agent', 'Path of Building');
 		}
 		const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
 		const res = await fetch(target, {

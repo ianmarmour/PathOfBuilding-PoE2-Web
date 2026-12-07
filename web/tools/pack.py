@@ -37,6 +37,10 @@ import xml.etree.ElementTree as Et
 
 # Fetched when first used instead of loaded at start
 LAZY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".dds", ".zst", ".bmp", ".webp"}
+# Files fetched on demand that are larger than this are served in parts
+# (<name>.part0, <name>.part1, ...), fetched at once and joined: some hosts
+# limit the size of a file (Cloudflare's static assets to 25 MiB)
+PART_SIZE = 20 << 20
 # Platform-specific runtime files that have no meaning in the browser
 SKIP_SUFFIXES = {".dll", ".exe"}
 
@@ -166,12 +170,26 @@ def main():
         "installed.cfg": b"",
     }
 
-    # app/: every file, as served
+    # app/: every file, as served (large images in parts)
+    core_set = set(core_names)
+    wanted = set()
+    parts = {}
     for name in sorted(files):
-        sync_file(files[name][1], app / name)
+        src = files[name][1]
+        size = src.stat().st_size
+        if name in core_set or size <= PART_SIZE:
+            sync_file(src, app / name)
+            wanted.add(app / name)
+            continue
+        data = src.read_bytes()
+        parts[name] = (size + PART_SIZE - 1) // PART_SIZE
+        for i in range(parts[name]):
+            dst = app / f"{name}.part{i}"
+            write_if_changed(dst, data[i * PART_SIZE:(i + 1) * PART_SIZE])
+            wanted.add(dst)
     for name, data in generated.items():
         write_if_changed(app / name, data)
-    wanted = {(app / n) for n in list(files) + list(generated)}
+        wanted.add(app / name)
     for path in sorted(app.glob("**/*"), reverse=True):
         if path.is_file() and path not in wanted:
             path.unlink()
@@ -208,6 +226,8 @@ def main():
         data = path.read_bytes()
         w, h, layers = infos.get(str(path), (0, 0, 0))
         lazy[name] = [len(data), w, h, layers, hashlib.sha1(data).hexdigest()[:10]]
+        if name in parts:
+            lazy[name].append(parts[name])
         if w == 0:
             print(f"warning: no image information for {name}", file=sys.stderr)
     index = {
