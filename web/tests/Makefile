@@ -23,4 +23,15 @@ build/lua-assert: $(SRCS) $(HDRS) $(VM)/luautf8/lutf8lib.c
 clean:
 	rm -rf build
 
-.PHONY: all clean
+.PHONY: all clean node
+
+# The VM built for Node, as the browser runs it (needs EMCC=.../emcc):
+#   make -C web/tests node EMCC=...
+#   LUA="node web/tests/build/lua.js" ... (see run-specs.sh)
+EMCC ?= emcc
+node: build/lua.js
+build/lua.js: $(SRCS) $(HDRS) $(VM)/luautf8/lutf8lib.c
+	@mkdir -p build
+	$(EMCC) -O3 -DLUA_USE_POSIX -I$(VM) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm \
+		-sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=8MB -sENVIRONMENT=node \
+		-o $@ $(SRCS) -lm

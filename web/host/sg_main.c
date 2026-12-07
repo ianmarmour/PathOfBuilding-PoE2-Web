@@ -469,6 +469,13 @@ static void restartLoop(void)
 **   1  the frame was skipped; try again in 100 ms (SimpleGraphic's Sleep(100))
 **   2  the frame ran; wait 100 ms before the next one
 **   3  the program has exited */
+/* time OnFrame took in the last frame (for ?timing) */
+static double luaWork;
+EMSCRIPTEN_KEEPALIVE double pobweb_frame_lua(void)
+{
+	return luaWork;
+}
+
 static int frame(void)
 {
 	if (ui.didExit) {
@@ -536,6 +543,7 @@ static int frame(void)
 	}
 
 	ui.renderEnable = false;
+	luaWork = js_now() - mainStart;
 
 	if (ui.rendererReady) {
 		r_SetDrawLayer(10000, 0);

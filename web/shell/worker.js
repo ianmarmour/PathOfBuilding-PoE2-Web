@@ -438,7 +438,10 @@ const platform = {
 		const batches = Module.HEAP32.subarray(batchesPtr >> 2, (batchesPtr >> 2) + numBatches * stride);
 		const vertices = Module.HEAPU8.subarray(verticesPtr, verticesPtr + numQuads * 4 * 36);
 		const clear = Module.HEAPF32.subarray(clearPtr >> 2, (clearPtr >> 2) + 4);
-		renderer.render(batches, numBatches, stride, vertices, numQuads, clear, canvas.width, canvas.height);
+		stats.drawn++;
+		if (params.norender === undefined) {  // diagnostics: ?norender skips the GPU work
+			renderer.render(batches, numBatches, stride, vertices, numQuads, clear, canvas.width, canvas.height);
+		}
 	},
 	presentElided() {
 		// The canvas keeps showing the last frame
@@ -542,7 +545,7 @@ function wakeForIO() {
 	scheduleFrame();
 }
 
-const stats = { start: 0, last: 0, frames: 0, work: 0, maxWork: 0, uploads: 0, maxInterval: 0 };
+const stats = { start: 0, last: 0, frames: 0, work: 0, maxWork: 0, uploads: 0, lua: 0, drawn: 0, maxInterval: 0 };
 
 function frameStats(now, f0, f1, f2) {
 	const st = stats;
@@ -556,13 +559,14 @@ function frameStats(now, f0, f1, f2) {
 	st.frames++;
 	st.work += f2 - f0;
 	st.uploads += f1 - f0;
+	st.lua += Module._pobweb_frame_lua();
 	st.maxWork = Math.max(st.maxWork, f2 - f0);
 	if (now - st.start >= 2000) {
 		const n = st.frames;
-		console.log(`[timing] ${n} frames, ${(1000 * n / (now - st.start)).toFixed(1)} fps; ` +
-			`work avg ${(st.work / n).toFixed(1)} ms, max ${st.maxWork.toFixed(1)} ms; ` +
+		console.log(`[timing] ${n} frames (${st.drawn} drawn), ${(1000 * n / (now - st.start)).toFixed(1)} fps; ` +
+			`work avg ${(st.work / n).toFixed(1)} ms (OnFrame ${(st.lua / n).toFixed(1)} ms), max ${st.maxWork.toFixed(1)} ms; ` +
 			`uploads avg ${(st.uploads / n).toFixed(1)} ms; max interval ${st.maxInterval.toFixed(1)} ms`);
-		Object.assign(st, { start: now, frames: 0, work: 0, maxWork: 0, uploads: 0, maxInterval: 0 });
+		Object.assign(st, { start: now, frames: 0, work: 0, maxWork: 0, uploads: 0, lua: 0, drawn: 0, maxInterval: 0 });
 	}
 }
 
