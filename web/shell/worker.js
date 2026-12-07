@@ -1,0 +1,784 @@
+/*
+ * The program's thread: runs the wasm module (Lua VM + SimpleGraphic host),
+ * draws to the page's canvas through an OffscreenCanvas, and provides the
+ * host's platform functions (the Module.pob object used by lib.js).
+ *
+ * File system, laid out like an installed copy on Windows:
+ *   /app             the program (script path and runtime path): files from
+ *                    the core pack, and images fetched from the server when
+ *                    first read;
+ *   /user/Documents  the user's Documents folder (GetUserPath), kept in
+ *                    IndexedDB: changes are saved shortly after each frame
+ *                    that made them.
+ */
+import createPob from './pob.mjs';
+import { Renderer } from './gl.js';
+import { TextureLoader } from './textures.js';
+
+const APP = '/app';
+const USER_ROOT = '/user';
+const USER_DOCS = '/user/Documents';
+const TEX_DONE = 5;
+const PERSIST_DELAY = 250;
+
+const base = new URL('./', self.location.href);
+let config = {};
+let params = {};
+const t0 = performance.now();
+
+/* With ?timing in the page URL: startup milestones and slow frames */
+function timing(what, ms) {
+	if (params.timing !== undefined) {
+		console.log(`[timing] ${what}: ${ms === undefined ? (performance.now() - t0).toFixed(0) + ' ms since start' : ms.toFixed(1) + ' ms'}`);
+	}
+}
+let Module = null;
+let renderer = null;
+let loader = null;
+let index = null;              // files.json
+let started = false;
+let exited = false;
+let canvas = null;
+let win = { cssW: 1280, cssH: 720, fbW: 1280, fbH: 720, dpr: 1 };
+let focus = { visible: true, active: true, cursorOver: false };
+let cursor = { x: 0, y: 0 };
+let clipboardText = '';
+const pendingInput = [];
+
+function post(msg, transfer) {
+	self.postMessage(msg, transfer || []);
+}
+
+function status(text, progress) {
+	post({ type: 'status', text, progress });
+}
+
+function fail(message) {
+	exited = true;
+	post({ type: 'exit', message });
+}
+
+// ---------- Network requests (lcurl) ----------
+
+const requests = new Map();
+let nextRequestId = 1;
+
+function resolveURL(url) {
+	return new URL(url, base).href;
+}
+
+function headerBlock(status, statusText, headers) {
+	let text = `HTTP/1.1 ${status} ${statusText || ''}\r\n`;
+	for (const [name, value] of headers) {
+		text += `${name}: ${value}\r\n`;
+	}
+	return text + '\r\n';
+}
+
+function requestInit(req) {
+	const headers = new Headers();
+	for (const line of (req.headers || '').split('\n')) {
+		const i = line.indexOf(':');
+		if (i > 0) {
+			try {
+				headers.append(line.slice(0, i).trim(), line.slice(i + 1).trim());
+			} catch { /* a header the browser does not let pages set */ }
+		}
+	}
+	return {
+		method: req.method,
+		headers,
+		body: req.body && req.method !== 'GET' && req.method !== 'HEAD' ? req.body : undefined,
+		redirect: 'follow',
+		cache: 'no-store',
+		credentials: 'omit',
+	};
+}
+
+function proxied(url) {
+	if (!config.corsProxy) {
+		return null;
+	}
+	if (new URL(url).origin === self.location.origin) {
+		return null;
+	}
+	return config.corsProxy.includes('{url}')
+		? config.corsProxy.replace('{url}', encodeURIComponent(url))
+		: config.corsProxy + encodeURIComponent(url);
+}
+
+async function runRequest(req) {
+	let url;
+	try {
+		url = resolveURL(req.url);
+	} catch {
+		req.error = `URL: ${req.url}`;
+		req.state = -1;
+		return;
+	}
+	let res;
+	try {
+		res = await fetch(url, requestInit(req));
+	} catch (e) {
+		const alt = proxied(url);
+		if (!alt) {
+			req.error = String(e && e.message || e);
+			req.state = -1;
+			return;
+		}
+		try {
+			res = await fetch(alt, requestInit(req));
+		} catch (e2) {
+			req.error = String(e2 && e2.message || e2);
+			req.state = -1;
+			return;
+		}
+	}
+	try {
+		req.body = new Uint8Array(await res.arrayBuffer());
+	} catch (e) {
+		req.error = String(e && e.message || e);
+		req.state = -1;
+		return;
+	}
+	req.status = res.status;
+	req.headers = headerBlock(res.status, res.statusText, res.headers);
+	req.finalURL = res.redirected ? res.url : req.url;
+	req.state = 1;
+}
+
+function runRequestSync(req) {
+	let url;
+	try {
+		url = resolveURL(req.url);
+	} catch {
+		req.error = `URL: ${req.url}`;
+		req.state = -1;
+		return;
+	}
+	const attempt = (target) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open(req.method, target, false);
+		xhr.responseType = 'arraybuffer';
+		const init = requestInit(req);
+		for (const [name, value] of init.headers) {
+			try {
+				xhr.setRequestHeader(name, value);
+			} catch { /* forbidden header */ }
+		}
+		xhr.send(init.body || null);
+		return xhr;
+	};
+	let xhr;
+	try {
+		xhr = attempt(url);
+	} catch (e) {
+		const alt = proxied(url);
+		try {
+			if (!alt) {
+				throw e;
+			}
+			xhr = attempt(alt);
+		} catch (e2) {
+			req.error = String(e2 && e2.message || e2);
+			req.state = -1;
+			return;
+		}
+	}
+	req.body = new Uint8Array(xhr.response || new ArrayBuffer(0));
+	req.status = xhr.status;
+	const headers = [];
+	for (const line of xhr.getAllResponseHeaders().trim().split(/[\r\n]+/)) {
+		const i = line.indexOf(':');
+		if (i > 0) {
+			headers.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]);
+		}
+	}
+	req.headers = headerBlock(xhr.status, xhr.statusText, headers);
+	req.finalURL = xhr.responseURL && xhr.responseURL !== url ? xhr.responseURL : req.url;
+	req.state = 1;
+}
+
+// ---------- File system ----------
+
+function appName(path) {
+	// '/app/TreeData/x.png' -> 'TreeData/x.png'
+	if (!path) {
+		return null;
+	}
+	let p = path.replace(/\\/g, '/');
+	if (!p.startsWith('/')) {
+		// Relative to the working directory, as natively
+		p = `${Module.FS.cwd()}/${p}`;
+	}
+	const parts = [];
+	for (const seg of p.split('/')) {
+		if (seg === '' || seg === '.') {
+			continue;
+		}
+		if (seg === '..') {
+			parts.pop();
+		} else {
+			parts.push(seg);
+		}
+	}
+	if (parts[0] !== APP.slice(1)) {
+		return null;
+	}
+	return parts.slice(1).join('/');
+}
+
+function lazyURL(name) {
+	const entry = index.lazy[name];
+	return new URL(`app/${name.split('/').map(encodeURIComponent).join('/')}?v=${entry[4]}`, base).href;
+}
+
+function lazyNode(path) {
+	const FS = Module.FS;
+	try {
+		const node = FS.lookupPath(path, { follow: true }).node;
+		return node && node.pobLazy ? node : null;
+	} catch {
+		return null;
+	}
+}
+
+/* Reads a lazily fetched file into memory (a synchronous request: only used
+ * when the program reads one of these files itself) */
+function loadLazy(node) {
+	const lazy = node.pobLazy;
+	if (!lazy) {
+		return;
+	}
+	const xhr = new XMLHttpRequest();
+	xhr.open('GET', lazy.url, false);
+	xhr.responseType = 'arraybuffer';
+	xhr.send(null);
+	if (xhr.status < 200 || xhr.status >= 300) {
+		throw new Module.FS.ErrnoError(29);   // EIO
+	}
+	node.contents = new Uint8Array(xhr.response);
+	node.usedBytes = node.contents.length;
+	node.pobLazy = null;
+}
+
+function createLazyFile(FS, path, size, url) {
+	const node = FS.create(path, 0o100666);
+	node.pobLazy = { url, size };
+	node.usedBytes = size;
+	node.contents = null;
+	const memfsStream = node.stream_ops;
+	const memfsNode = node.node_ops;
+	// Fetched on first access to the contents: opening the file only to see
+	// whether it exists (as PassiveTree:LoadImage does) costs nothing
+	const ops = Object.create(memfsStream);
+	for (const op of ['read', 'write', 'allocate', 'mmap', 'msync']) {
+		if (memfsStream[op]) {
+			ops[op] = function (stream, ...args) {
+				if (stream.node.pobLazy) {
+					loadLazy(stream.node);
+				}
+				return memfsStream[op].call(this, stream, ...args);
+			};
+		}
+	}
+	node.stream_ops = ops;
+	node.node_ops = Object.assign(Object.create(memfsNode), {
+		setattr(n, attr) {
+			if (attr.size !== undefined && n.pobLazy) {
+				// Truncated or rewritten: no longer the served file
+				n.pobLazy = null;
+				n.contents = null;
+				n.usedBytes = 0;
+			}
+			return memfsNode.setattr(n, attr);
+		},
+	});
+}
+
+async function fetchCore(name, expectedSize) {
+	const res = await fetch(new URL(name, base));
+	if (!res.ok) {
+		throw new Error(`Couldn't download program files (HTTP ${res.status})`);
+	}
+	const total = Number(res.headers.get('Content-Length')) || 0;
+	let loaded = 0;
+	const counter = new TransformStream({
+		transform(chunk, controller) {
+			loaded += chunk.length;
+			if (total) {
+				status('Downloading program files...', Math.min(1, loaded / total));
+			}
+			controller.enqueue(chunk);
+		},
+	});
+	const stream = res.body.pipeThrough(counter).pipeThrough(new DecompressionStream('gzip'));
+	const buf = new Uint8Array(expectedSize);
+	let off = 0;
+	const reader = stream.getReader();
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) {
+			break;
+		}
+		buf.set(value, off);
+		off += value.length;
+	}
+	if (off !== expectedSize) {
+		throw new Error('Program files are incomplete');
+	}
+	return buf;
+}
+
+function unpackCore(FS, pack) {
+	const magic = new TextDecoder().decode(pack.subarray(0, 8));
+	if (magic !== 'POBPACK1') {
+		throw new Error('Program files are damaged');
+	}
+	const indexLen = new DataView(pack.buffer, pack.byteOffset + 8, 4).getUint32(0, true);
+	const entries = JSON.parse(new TextDecoder().decode(pack.subarray(12, 12 + indexLen)));
+	let off = 12 + indexLen;
+	const dirs = new Set();
+	for (const [name, size] of entries) {
+		const path = `${APP}/${name}`;
+		const dir = path.slice(0, path.lastIndexOf('/'));
+		if (!dirs.has(dir)) {
+			FS.mkdirTree(dir);
+			dirs.add(dir);
+		}
+		// The file owns its slice of the pack: no copy
+		FS.writeFile(path, pack.subarray(off, off + size), { canOwn: true });
+		off += size;
+	}
+	for (const [name, info] of Object.entries(index.lazy)) {
+		const path = `${APP}/${name}`;
+		const dir = path.slice(0, path.lastIndexOf('/'));
+		if (!dirs.has(dir)) {
+			FS.mkdirTree(dir);
+			dirs.add(dir);
+		}
+		createLazyFile(FS, path, info[0], lazyURL(name));
+	}
+}
+
+function syncfs(populate) {
+	return new Promise((resolve, reject) => {
+		Module.FS.syncfs(populate, (err) => (err ? reject(err) : resolve()));
+	});
+}
+
+let persistTimer = 0;
+let persisting = false;
+let persistAgain = false;
+
+function schedulePersist() {
+	if (!persistTimer) {
+		persistTimer = setTimeout(persist, PERSIST_DELAY);
+	}
+}
+
+async function persist() {
+	persistTimer = 0;
+	if (persisting) {
+		persistAgain = true;
+		return;
+	}
+	persisting = true;
+	try {
+		await syncfs(false);
+	} catch (e) {
+		console.error('Saving user files failed:', e);
+	}
+	persisting = false;
+	if (persistAgain) {
+		persistAgain = false;
+		schedulePersist();
+	}
+}
+
+// ---------- Host platform functions (Module.pob) ----------
+
+let fsDirty = false;
+const consoleLines = [];
+
+const platform = {
+	texUpload(id, flags, format, srgb, width, height, layers, levels, dataPtr, levelSizesPtr) {
+		const levelSizes = Array.from(Module.HEAPU32.subarray(levelSizesPtr >> 2, (levelSizesPtr >> 2) + levels));
+		const layerSize = levelSizes.reduce((a, b) => a + b, 0);
+		const data = Module.HEAPU8.slice(dataPtr, dataPtr + layerSize * layers);
+		renderer.uploadNow(id, flags, { format, srgb, width, height, layers, levels, levelSizes, data });
+	},
+	texLoad(id, path, flags, pri) {
+		loader.load(id, path, flags, pri);
+	},
+	texPriority(id, pri) {
+		loader.setPriority(id, pri);
+	},
+	texFree(id) {
+		loader.cancel(id);
+		renderer.free(id);
+	},
+	assetInfo(path, infoPtr) {
+		const name = appName(path);
+		if (name === null || !(name in index.lazy) || !lazyNode(`${APP}/${name}`)) {
+			if (params.timing !== undefined) {
+				console.log(`[timing] loaded synchronously: ${path}`);
+			}
+			return 0;
+		}
+		const e = index.lazy[name];
+		const i = infoPtr >> 2;
+		Module.HEAP32[i] = e[1];
+		Module.HEAP32[i + 1] = e[2];
+		Module.HEAP32[i + 2] = e[3];
+		return 1;
+	},
+	render(batchesPtr, numBatches, verticesPtr, numQuads, clearPtr) {
+		const stride = 7 + renderer.maxTexUnits;
+		const batches = Module.HEAP32.subarray(batchesPtr >> 2, (batchesPtr >> 2) + numBatches * stride);
+		const vertices = Module.HEAPU8.subarray(verticesPtr, verticesPtr + numQuads * 4 * 36);
+		const clear = Module.HEAPF32.subarray(clearPtr >> 2, (clearPtr >> 2) + 4);
+		renderer.render(batches, numBatches, stride, vertices, numQuads, clear, canvas.width, canvas.height);
+	},
+	presentElided() {
+		// The canvas keeps showing the last frame
+	},
+	clipboardCopy(text) {
+		clipboardText = text;
+		post({ type: 'copy', text });
+	},
+	clipboardPaste() {
+		return clipboardText;
+	},
+	openURL(url) {
+		post({ type: 'openURL', url });
+	},
+	setTitle(title) {
+		post({ type: 'title', title });
+	},
+	conPrint(text) {
+		if (params.console !== undefined) {
+			post({ type: 'log', text });
+		}
+		consoleLines.push(text);
+		if (consoleLines.length > 2000) {
+			consoleLines.splice(0, 1000);
+		}
+	},
+	exit(message) {
+		exited = true;
+		persist().finally(() => {
+			post({ type: 'exit', message: message || null });
+		});
+	},
+	fsDirty() {
+		fsDirty = true;
+	},
+	fetchStart(url, method, headers, body, follow, userAgent) {
+		const id = nextRequestId++;
+		const req = { url, method, headers, body, follow, userAgent, state: 0, sync: false };
+		requests.set(id, req);
+		// Started after the current call returns, unless fetchSync takes it
+		queueMicrotask(() => {
+			if (!req.sync && requests.get(id) === req) {
+				runRequest(req).then(() => wakeForIO());
+			}
+		});
+		return id;
+	},
+	fetchPoll(id) {
+		const req = requests.get(id);
+		return req ? req.state : -1;
+	},
+	fetchResult(id) {
+		const req = requests.get(id) || { state: -1, error: 'no such request' };
+		return {
+			status: req.status || 0,
+			headers: req.headers || '',
+			body: req.state === 1 ? req.body : null,
+			error: req.error || null,
+			url: req.finalURL || req.url,
+		};
+	},
+	fetchFree(id) {
+		requests.delete(id);
+	},
+	fetchSync(id) {
+		const req = requests.get(id);
+		if (req) {
+			req.sync = true;
+			runRequestSync(req);
+		}
+	},
+};
+
+// ---------- Frame loop ----------
+
+const hasRAF = typeof self.requestAnimationFrame === 'function';
+let framePending = false;
+let sleepUntil = 0;
+let wakeTimer = 0;
+
+function scheduleFrame() {
+	if (framePending || exited) {
+		return;
+	}
+	framePending = true;
+	if (hasRAF) {
+		self.requestAnimationFrame(frame);
+	} else {
+		setTimeout(() => frame(performance.now()), 1000 / 60);
+	}
+}
+
+/* Something happened that the program should see: end a throttled sleep */
+function wake() {
+	sleepUntil = 0;
+	scheduleFrame();
+}
+
+function wakeForIO() {
+	// A sub script's transfer completed
+	scheduleFrame();
+}
+
+const stats = { start: 0, last: 0, frames: 0, work: 0, maxWork: 0, uploads: 0, maxInterval: 0 };
+
+function frameStats(now, f0, f1, f2) {
+	const st = stats;
+	if (st.last) {
+		st.maxInterval = Math.max(st.maxInterval, now - st.last);
+	}
+	st.last = now;
+	if (!st.start) {
+		st.start = now;
+	}
+	st.frames++;
+	st.work += f2 - f0;
+	st.uploads += f1 - f0;
+	st.maxWork = Math.max(st.maxWork, f2 - f0);
+	if (now - st.start >= 2000) {
+		const n = st.frames;
+		console.log(`[timing] ${n} frames, ${(1000 * n / (now - st.start)).toFixed(1)} fps; ` +
+			`work avg ${(st.work / n).toFixed(1)} ms, max ${st.maxWork.toFixed(1)} ms; ` +
+			`uploads avg ${(st.uploads / n).toFixed(1)} ms; max interval ${st.maxInterval.toFixed(1)} ms`);
+		Object.assign(st, { start: now, frames: 0, work: 0, maxWork: 0, uploads: 0, maxInterval: 0 });
+	}
+}
+
+function frame(now) {
+	framePending = false;
+	if (exited) {
+		return;
+	}
+	if (now < sleepUntil) {
+		// Throttled (SimpleGraphic sleeps 100 ms between frames when the
+		// window is in the background)
+		clearTimeout(wakeTimer);
+		wakeTimer = setTimeout(scheduleFrame, sleepUntil - now);
+		return;
+	}
+	const f0 = performance.now();
+	renderer.processUploads();
+	const f1 = performance.now();
+	const r = Module._pobweb_frame();
+	if (params.timing !== undefined) {
+		frameStats(now, f0, f1, performance.now());
+	}
+	if (fsDirty) {
+		fsDirty = false;
+		schedulePersist();
+	}
+	if (r === 3) {
+		exited = true;
+		return;
+	}
+	if (!started) {
+		started = true;
+		timing('first frame done');
+		post({ type: 'ready' });
+	}
+	sleepUntil = (r === 1 || r === 2) ? now + 100 : 0;
+	scheduleFrame();
+}
+
+// ---------- Messages from the page ----------
+
+function applyWindow() {
+	renderer.resize(win.fbW, win.fbH);
+	Module._pobweb_set_window(win.cssW, win.cssH, win.fbW, win.fbH, win.dpr);
+}
+
+function applyFocus() {
+	Module._pobweb_set_focus(focus.visible ? 1 : 0, focus.active ? 1 : 0, focus.cursorOver ? 1 : 0);
+}
+
+function handleInput(msg) {
+	switch (msg.type) {
+	case 'resize':
+		win = msg;
+		if (Module) {
+			applyWindow();
+			wake();
+		}
+		break;
+	case 'focus':
+		focus = msg;
+		if (Module) {
+			applyFocus();
+			wake();
+		}
+		break;
+	case 'cursor':
+		cursor = msg;
+		if (Module) {
+			Module._pobweb_set_cursor(msg.x, msg.y);
+			wake();
+		}
+		break;
+	case 'key':
+		if (started && !exited) {
+			Module._pobweb_key(msg.key, msg.event);
+			if (fsDirty) {
+				fsDirty = false;
+				schedulePersist();
+			}
+			wake();
+		}
+		break;
+	case 'releaseKeys':
+		if (started && !exited) {
+			Module._pobweb_release_keys();
+		}
+		break;
+	case 'clipboard':
+		clipboardText = msg.text;
+		break;
+	case 'closeRequest':
+		if (started && !exited) {
+			Module._pobweb_can_exit();
+			wake();
+		}
+		persist();
+		break;
+	case 'pagehide':
+		persist();
+		break;
+	}
+}
+
+self.onmessage = (e) => {
+	const msg = e.data;
+	if (msg.type === 'init') {
+		init(msg).catch((err) => {
+			console.error(err);
+			fail(`Path of Building could not start:\n${err && err.message || err}`);
+		});
+	} else if (!Module) {
+		if (msg.type === 'resize' || msg.type === 'focus' || msg.type === 'cursor' || msg.type === 'clipboard') {
+			handleInput(msg);
+		}
+	} else {
+		handleInput(msg);
+	}
+};
+
+async function loadConfig() {
+	try {
+		const res = await fetch(new URL('config.json', base), { cache: 'no-cache' });
+		if (res.ok) {
+			return await res.json();
+		}
+	} catch { /* optional */ }
+	return {};
+}
+
+async function init(msg) {
+	canvas = msg.canvas;
+	params = msg.params || {};
+	win = { cssW: msg.cssW, cssH: msg.cssH, fbW: msg.fbW, fbH: msg.fbH, dpr: msg.dpr };
+	focus = { visible: msg.visible, active: msg.active, cursorOver: false };
+	status('Starting...');
+
+	const [cfg, idx] = await Promise.all([
+		loadConfig(),
+		fetch(new URL('files.json', base), { cache: 'no-cache' }).then((r) => {
+			if (!r.ok) {
+				throw new Error(`Couldn't download the file index (HTTP ${r.status})`);
+			}
+			return r.json();
+		}),
+	]);
+	config = cfg;
+	index = idx;
+
+	const modulePromise = createPob({
+		pob: platform,
+		print: (t) => console.log(t),
+		printErr: (t) => console.warn(t),
+		locateFile: (path) => new URL(path, base).href,
+	});
+	const corePromise = fetchCore(index.core, index.coreSize);
+	const [mod, pack] = await Promise.all([modulePromise, corePromise]);
+	timing('module and core pack ready');
+	Module = mod;
+	const FS = Module.FS;
+
+	status('Preparing...');
+	unpackCore(FS, pack);
+	FS.mkdirTree(USER_ROOT);
+	FS.mount(Module.IDBFS, { autoPersist: false }, USER_ROOT);
+	timing('core unpacked');
+	await syncfs(true);
+	FS.mkdirTree(USER_DOCS);
+	timing('user files loaded');
+
+	renderer = new Renderer(canvas, () => {
+		Module._pobweb_invalidate();
+		wake();
+	});
+	loader = new TextureLoader({
+		renderer,
+		workers: Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 2)),
+		source(path) {
+			const name = appName(path);
+			if (name !== null && name in index.lazy && lazyNode(`${APP}/${name}`)) {
+				return { url: lazyURL(name) };
+			}
+			try {
+				const data = FS.readFile(path);
+				return { bytes: data };
+			} catch {
+				return null;
+			}
+		},
+		onEvent(id, st, width, height, layers, error) {
+			Module._pobweb_tex_event(id, st, width, height, layers, error);
+			if (st === TEX_DONE) {
+				wake();
+			}
+		},
+	});
+	renderer.onReload = (id, path, flags) => loader.load(id, path, flags, 0x7FFFFFFF);
+
+	applyWindow();
+	applyFocus();
+	Module._pobweb_set_cursor(cursor.x, cursor.y);
+
+	status('Loading...');
+	const scriptName = Module.stringToNewUTF8(`${APP}/Launch.lua`);
+	const runtimePath = Module.stringToNewUTF8(APP);
+	const userPath = Module.stringToNewUTF8(USER_DOCS);
+	const r = Module._pobweb_init(scriptName, runtimePath, userPath, renderer.maxTexSize,
+		renderer.supportsBC7 ? 1 : 0, renderer.supportsS3TC ? 1 : 0, renderer.maxTexUnits);
+	timing('script initialised');
+	if (fsDirty) {
+		fsDirty = false;
+		schedulePersist();
+	}
+	if (r === 3) {
+		exited = true;
+		return;
+	}
+	scheduleFrame();
+}

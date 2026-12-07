@@ -179,6 +179,17 @@ void luaX_setinput (lua_State *L, LexState *ls, ZIO *z, TString *source,
   ls->source = source;
   ls->envn = luaS_newliteral(L, LUA_ENV);  /* get env name */
   luaZ_resizebuffer(ls->L, ls->buff, LUA_MINBUFFER);  /* initialize buffer */
+  /* POBWEB: as LuaJIT's lj_lex_setup, every chunk may start with a UTF-8
+     BOM and a '#' line, which are skipped (the line ending is kept) */
+  if (ls->current == 0xEF) {
+    next(ls);
+    if (ls->current == 0xBB) next(ls);
+    if (ls->current == 0xBF) next(ls);
+  }
+  if (ls->current == '#') {
+    while (!currIsNewline(ls) && ls->current != EOZ)
+      next(ls);
+  }
 }
 
 

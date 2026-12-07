@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Path of Building (PoE2)</title>
+<style>
+	html, body {
+		margin: 0;
+		height: 100%;
+		overflow: hidden;
+		background: #000;
+	}
+	#pob {
+		display: block;
+		position: fixed;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		outline: none;
+		touch-action: none;
+		cursor: default;
+	}
+	#overlay {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: #000;
+		color: #ddd;
+		font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+	}
+	#overlay[hidden] {
+		display: none;
+	}
+	#overlay.exit {
+		background: rgba(0, 0, 0, 0.85);
+	}
+	#box {
+		max-width: 40em;
+		text-align: center;
+	}
+	#status {
+		white-space: pre-wrap;
+	}
+	#status button {
+		margin-top: 1em;
+		font: inherit;
+		padding: 0.3em 1.5em;
+	}
+	#progress {
+		width: 20em;
+		margin-top: 0.5em;
+	}
+</style>
+</head>
+<body>
+<canvas id="pob" tabindex="0"></canvas>
+<div id="overlay">
+	<div id="box">
+		<div id="status">Loading...</div>
+		<progress id="progress" max="1" hidden></progress>
+	</div>
+</div>
+<script type="module" src="main.js"></script>
+</body>
+</html>
