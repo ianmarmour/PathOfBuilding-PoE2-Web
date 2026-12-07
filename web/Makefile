@@ -38,7 +38,7 @@ LDFLAGS := $(OPT) $(LTO) $(LDEXTRA) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm \
 	-sINCOMING_MODULE_JS_API=print,printErr,locateFile,instantiateWasm,noInitialRun,preRun \
 	--js-library shell/lib.js
 
-CODEC_LDFLAGS := $(OPT) -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createCodec \
+CODEC_LDFLAGS := $(OPT) $(LTO) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createCodec \
 	-sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=64MB -sMAXIMUM_MEMORY=4GB -sFILESYSTEM=0 \
 	-sEXPORTED_FUNCTIONS=_malloc,_free \
 	-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAP32,HEAPU32,UTF8ToString,stringToNewUTF8
