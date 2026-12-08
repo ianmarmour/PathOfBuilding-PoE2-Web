@@ -95,6 +95,15 @@ interface), so tables have LuaJIT's layout:
   `_VERSION` is `"Lua 5.1"`; there is no `utf8` global;
 - in `lstrlib.c`: `%x` in a `gsub` replacement means `x`, and `string.find`
   clamps its start position, as in Lua 5.1;
+- also in `lstrlib.c`, a faster pattern matcher with the same results:
+  `find`, `match`, `gmatch` and `gsub` work out, once per pattern string, a
+  literal that every match must contain and the literal or character class a
+  match must start with. A subject without that literal fails at once, and
+  start positions where the match cannot begin are skipped with `memchr`.
+  Patterns that could raise an error are matched the stock way, so errors
+  are the same too. Character classes (`%a`, `%d`...) are looked up in a
+  table. Path of Building's mod parser tries thousands of patterns against
+  each line, and this cut the instructions of a headless start by 13%;
 - `math.random` is LuaJIT's generator (Tausworthe, the same fixed initial
   seed), so seeded sequences match native ones exactly;
 - `lua-utf8`: [starwing/luautf8](https://github.com/starwing/luautf8), the

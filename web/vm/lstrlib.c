@@ -424,8 +424,41 @@ static const char *classend (MatchState *ms, const char *p) {
 }
 
 
+/* POBWEB: the classes of each character, as the switch below finds them
+** (bit i for the i-th letter of CLASSLETTERS) */
+#define CLASSLETTERS "acdglpsuwx"
+static unsigned short charclasses[UCHAR_MAX + 1];
+static unsigned short classbit[UCHAR_MAX + 1];  /* by class letter */
+
+static void initclasses (void) {
+  int c, i;
+  for (c = 0; c <= UCHAR_MAX; c++) {
+    unsigned short m = 0;
+    if (isalpha(c)) m |= 1 << 0;
+    if (iscntrl(c)) m |= 1 << 1;
+    if (isdigit(c)) m |= 1 << 2;
+    if (isgraph(c)) m |= 1 << 3;
+    if (islower(c)) m |= 1 << 4;
+    if (ispunct(c)) m |= 1 << 5;
+    if (isspace(c)) m |= 1 << 6;
+    if (isupper(c)) m |= 1 << 7;
+    if (isalnum(c)) m |= 1 << 8;
+    if (isxdigit(c)) m |= 1 << 9;
+    charclasses[c] = m;
+  }
+  for (i = 0; CLASSLETTERS[i]; i++) {
+    classbit[uchar(CLASSLETTERS[i])] = (unsigned short)(1 << i);
+    classbit[toupper(uchar(CLASSLETTERS[i]))] = (unsigned short)(1 << i);
+  }
+}
+
 static int match_class (int c, int cl) {
   int res;
+  unsigned short bit = classbit[cl];
+  if (bit != 0) {  /* POBWEB: a class letter other than 'z' */
+    res = (charclasses[c] & bit) != 0;
+    return (islower(cl) ? res : !res);
+  }
   switch (tolower(cl)) {
     case 'a' : res = isalpha(c); break;
     case 'c' : res = iscntrl(c); break;
@@ -770,6 +803,263 @@ static void reprepstate (MatchState *ms) {
 }
 
 
+/*
+** POBWEB: skipping positions where a match cannot begin. An unanchored
+** search tries the pattern at each position of the subject; most patterns
+** begin with literal text ("if equipped ...") or with a single character
+** class ("%d", "[%a ]"), so positions that do not start with that text, or
+** whose character is not in that class, are passed over without starting a
+** match. The results are those of trying every position.
+*/
+#define SKIP_MAXLIT 32
+
+#define SKIP_MAXNEED 64
+
+typedef struct Skip {
+  char need[SKIP_MAXNEED];  /* literal text every match contains ... */
+  size_t needlen;  /* ... of this length, or 0 */
+  char lit[SKIP_MAXLIT];  /* literal text a match begins with ... */
+  size_t len;  /* ... of this length, or 0 */
+  const char *item;  /* otherwise, a class its first character is in */
+  const char *ep;  /* (end of that class) */
+} Skip;
+
+/* characters that are not literal in patterns (SPECIALS, ')', ']', '\0') */
+static int notliteral (int c) {
+  switch (c) {
+    case '^': case '$': case '*': case '+': case '?': case '.': case '(':
+    case '[': case '%': case '-': case ')': case ']': case 0:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/* the character a pattern item stands for, when it is literal (or -1) */
+static int literalitem (const char *p, const char *p_end, const char **ep) {
+  int c = uchar(*p);
+  if (c == L_ESC) {
+    if (p + 1 >= p_end || isalnum(uchar(p[1])))
+      return -1;  /* class, %b, %f or back reference */
+    *ep = p + 2;
+    return uchar(p[1]);
+  }
+  if (notliteral(c))
+    return -1;
+  *ep = p + 1;
+  return c;
+}
+
+/* end of a class item, as 'classend', or NULL if malformed */
+static const char *classend_safe (const char *p, const char *p_end) {
+  if (*p == L_ESC)
+    return (p + 1 < p_end) ? p + 2 : NULL;
+  if (*p == '[') {
+    p++;
+    if (p < p_end && *p == '^') p++;
+    do {
+      if (p >= p_end) return NULL;
+      if (*(p++) == L_ESC && p < p_end) p++;
+    } while (p < p_end && *p != ']');
+    return (p < p_end) ? p + 1 : NULL;
+  }
+  return p + 1;
+}
+
+/*
+** The longest run of literal characters that every match contains: there
+** is no alternation in patterns, so each item not followed by '*', '?' or
+** '-' is in every match. A subject without that text has no match.
+*/
+static void need_init (MatchState *ms, const char *p, Skip *sk) {
+  char run[SKIP_MAXNEED];
+  size_t n = 0;
+  sk->needlen = 0;
+  while (p < ms->p_end) {
+    const char *ep;
+    int c, q;
+    if (*p == '(' || *p == ')') { p++; continue; }
+    if (*p == '$' && p + 1 == ms->p_end) break;
+    if (*p == L_ESC && p + 1 < ms->p_end && (p[1] == 'b' || p[1] == 'f'))
+      break;  /* (stop at balances and frontiers) */
+    c = literalitem(p, ms->p_end, &ep);
+    if (c < 0) {  /* a class */
+      if (*p != '[' && *p != '.' && *p != L_ESC) break;
+      if ((ep = classend_safe(p, ms->p_end)) == NULL) break;
+    }
+    q = (ep < ms->p_end) ? uchar(*ep) : 0;
+    if (c >= 0 && q != '*' && q != '?' && q != '-' && n < SKIP_MAXNEED) {
+      run[n++] = (char)c;
+      if (q != '+') { p = ep; continue; }
+    }
+    /* the run ends here */
+    if (n > sk->needlen) {
+      memcpy(sk->need, run, n);
+      sk->needlen = n;
+    }
+    n = 0;
+    p = (q == '*' || q == '?' || q == '-' || q == '+') ? ep + 1 : ep;
+  }
+  if (n > sk->needlen) {
+    memcpy(sk->need, run, n);
+    sk->needlen = n;
+  }
+}
+
+/* whether the subject from 's' may contain a match */
+static int skip_possible (MatchState *ms, const Skip *sk, const char *s) {
+  return sk->needlen == 0 ||
+         lmemfind(s, ms->src_end - s, sk->need, sk->needlen) != NULL;
+}
+
+/*
+** Whether matching the pattern can raise no error: errors come from where
+** a match attempt gets to, so with a pattern that may raise one, every
+** position is tried as before.
+*/
+static int pattern_safe (const char *p, const char *p_end) {
+  int open = 0, captures = 0;
+  while (p < p_end) {
+    switch (*p) {
+      case '(':
+        open++;
+        if (++captures > LUA_MAXCAPTURES) return 0;
+        p++;
+        if (p < p_end && *p == ')') { open--; p++; }  /* position capture */
+        break;
+      case ')':
+        if (--open < 0) return 0;
+        p++;
+        break;
+      case L_ESC:
+        if (p + 1 >= p_end) return 0;
+        if (isdigit(uchar(p[1]))) return 0;  /* back reference */
+        if (p[1] == 'b') {
+          if (p + 3 >= p_end) return 0;
+          p += 4;
+        }
+        else if (p[1] == 'f') {
+          if (p + 2 >= p_end || p[2] != '[') return 0;
+          if ((p = classend_safe(p + 2, p_end)) == NULL) return 0;
+        }
+        else p += 2;
+        break;
+      case '[':
+        if ((p = classend_safe(p, p_end)) == NULL) return 0;
+        break;
+      default:
+        p++;
+    }
+  }
+  return 1;
+}
+
+static void skip_analyse (MatchState *ms, const char *p, Skip *sk) {
+  const char *ep;
+  int c;
+  sk->needlen = 0;
+  sk->len = 0;
+  sk->item = NULL;
+  if (!pattern_safe(p, ms->p_end))
+    return;  /* try every position */
+  need_init(ms, p, sk);
+  /* captures do not consume characters */
+  while (p < ms->p_end && *p == '(')
+    p += (p + 1 < ms->p_end && p[1] == ')') ? 2 : 1;
+  while (p < ms->p_end && sk->len < SKIP_MAXLIT &&
+         (c = literalitem(p, ms->p_end, &ep)) >= 0) {
+    int q = (ep < ms->p_end) ? uchar(*ep) : 0;
+    if (q == '*' || q == '?' || q == '-')
+      break;  /* optional */
+    sk->lit[sk->len++] = (char)c;
+    if (q == '+')
+      break;  /* repeated: what follows may be more of it */
+    p = ep;
+  }
+  if (sk->len > 0 || p >= ms->p_end)
+    return;
+  if (*p == '[' || (*p == L_ESC && p + 1 < ms->p_end && isalpha(uchar(p[1])) &&
+                    p[1] != 'b' && p[1] != 'f')) {
+    const char *e = classend(ms, p);
+    if (e < ms->p_end && (*e == '*' || *e == '?' || *e == '-'))
+      return;  /* optional */
+    sk->item = p;
+    sk->ep = e;
+  }
+}
+
+/*
+** The analysis of each pattern is kept in a table in the registry, keyed by
+** the pattern (most calls use one of a few thousand patterns). The class
+** item is kept as an offset into the pattern. The table is renewed when it
+** has SKIP_CACHEMAX entries.
+*/
+#define SKIP_CACHEMAX 50000
+
+typedef struct SkipEntry {
+  Skip sk;
+  ptrdiff_t item, ep;  /* offsets of 'sk.item' and 'sk.ep', or -1 */
+} SkipEntry;
+
+static const char skipkey = 0;
+static int skipcount = 0;
+
+/* 'arg' is the stack index of the pattern, which 'p' is (after any '^') */
+static void skip_init (MatchState *ms, int arg, const char *p, Skip *sk) {
+  lua_State *L = ms->L;
+  SkipEntry *e;
+  if (lua_rawgetp(L, LUA_REGISTRYINDEX, &skipkey) != LUA_TTABLE ||
+      skipcount >= SKIP_CACHEMAX) {
+    lua_pop(L, 1);
+    lua_createtable(L, 0, 1024);
+    lua_pushvalue(L, -1);
+    lua_rawsetp(L, LUA_REGISTRYINDEX, &skipkey);
+    skipcount = 0;
+  }
+  lua_pushvalue(L, arg);
+  if (lua_rawget(L, -2) == LUA_TUSERDATA)
+    e = (SkipEntry *)lua_touserdata(L, -1);
+  else {
+    lua_pop(L, 1);
+    e = (SkipEntry *)lua_newuserdatauv(L, sizeof(SkipEntry), 0);
+    skip_analyse(ms, p, &e->sk);
+    e->item = e->sk.item ? e->sk.item - p : -1;
+    e->ep = e->sk.item ? e->sk.ep - p : -1;
+    lua_pushvalue(L, arg);
+    lua_pushvalue(L, -2);
+    lua_rawset(L, -4);
+    skipcount++;
+  }
+  *sk = e->sk;
+  sk->item = (e->item >= 0) ? p + e->item : NULL;
+  sk->ep = (e->item >= 0) ? p + e->ep : NULL;
+  lua_pop(L, 2);
+}
+
+/* first position from 's' where a match may begin (NULL if none) */
+static const char *skip_next (MatchState *ms, const Skip *sk, const char *s) {
+  if (sk->len > 0) {
+    const char *end = ms->src_end;
+    while ((size_t)(end - s) >= sk->len) {
+      s = (const char *)memchr(s, sk->lit[0], (end - s) - sk->len + 1);
+      if (s == NULL)
+        return NULL;
+      if (memcmp(s, sk->lit, sk->len) == 0)
+        return s;
+      s++;
+    }
+    return NULL;
+  }
+  if (sk->item != NULL) {
+    for (; s < ms->src_end; s++)
+      if (singlematch(ms, s, sk->item, sk->ep))
+        return s;
+    return NULL;
+  }
+  return s;
+}
+
+
 static int str_find_aux (lua_State *L, int find) {
   size_t ls, lp;
   const char *s = luaL_checklstring(L, 1, &ls);
@@ -795,8 +1085,15 @@ static int str_find_aux (lua_State *L, int find) {
       p++; lp--;  /* skip anchor character */
     }
     prepstate(&ms, L, s, ls, p, lp);
+    Skip sk;
+    skip_init(&ms, 2, p, &sk);
+    /* (an anchored match is tried once: no need to look further) */
+    if (!anchor && !skip_possible(&ms, &sk, s1))
+      goto nomatch;  /* POBWEB */
     do {
       const char *res;
+      if (!anchor && (s1 = skip_next(&ms, &sk, s1)) == NULL)
+        break;  /* POBWEB: no position left where a match may begin */
       reprepstate(&ms);
       if ((res=match(&ms, s1, p)) != NULL) {
         if (find) {
@@ -809,6 +1106,7 @@ static int str_find_aux (lua_State *L, int find) {
       }
     } while (s1++ < ms.src_end && !anchor);
   }
+ nomatch:
   luaL_pushfail(L);  /* not found */
   return 1;
 }
@@ -830,6 +1128,7 @@ typedef struct GMatchState {
   const char *p;  /* pattern */
   const char *lastmatch;  /* end of last match */
   MatchState ms;  /* match state */
+  Skip sk;  /* POBWEB: positions where no match can begin */
 } GMatchState;
 
 
@@ -839,6 +1138,8 @@ static int gmatch_aux (lua_State *L) {
   gm->ms.L = L;
   for (src = gm->src; src <= gm->ms.src_end; src++) {
     const char *e;
+    if ((src = skip_next(&gm->ms, &gm->sk, src)) == NULL)
+      break;  /* POBWEB */
     reprepstate(&gm->ms);
     if ((e = match(&gm->ms, src, gm->p)) != NULL && e != gm->lastmatch) {
       gm->src = gm->lastmatch = e;
@@ -861,6 +1162,9 @@ static int gmatch (lua_State *L) {
     init = ls + 1;  /* avoid overflows in 's + init' */
   prepstate(&gm->ms, L, s, ls, p, lp);
   gm->src = s + init; gm->p = p; gm->lastmatch = NULL;
+  skip_init(&gm->ms, 2, p, &gm->sk);
+  if (!skip_possible(&gm->ms, &gm->sk, gm->src))
+    gm->src = gm->ms.src_end + 1;  /* POBWEB: no match */
   lua_pushcclosure(L, gmatch_aux, 3);
   return 1;
 }
@@ -957,8 +1261,19 @@ static int str_gsub (lua_State *L) {
     p++; lp--;  /* skip anchor character */
   }
   prepstate(&ms, L, src, srcl, p, lp);
+  Skip sk;
+  skip_init(&ms, 2, p, &sk);
+  if (!anchor && !skip_possible(&ms, &sk, src))
+    max_s = 0;  /* POBWEB: no match: the subject as it is */
   while (n < max_s) {
     const char *e;
+    if (!anchor) {  /* POBWEB: copy what no match can begin in */
+      const char *next = skip_next(&ms, &sk, src);
+      if (next == NULL)
+        break;
+      luaL_addlstring(&b, src, next - src);
+      src = next;
+    }
     reprepstate(&ms);  /* (re)prepare state for new match */
     if ((e = match(&ms, src, p)) != NULL && e != lastmatch) {  /* match? */
       n++;
@@ -1883,6 +2198,7 @@ static void createmetatable (lua_State *L) {
 ** Open string library
 */
 LUAMOD_API int luaopen_string (lua_State *L) {
+  initclasses();
   luaL_newlib(L, strlib);
   createmetatable(L);
   return 1;
