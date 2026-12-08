@@ -27,6 +27,11 @@
 #include "lualib.h"
 #include "lpobcompat.h"
 #include "llex.h"
+#include "llimits.h"
+#include "lobject.h"
+#include "lfunc.h"
+#include "lstate.h"
+#include "lvm.h"
 
 
 /*
@@ -679,6 +684,235 @@ static void preload (lua_State *L, const char *name, lua_CFunction f) {
   lua_pop(L, 1);
 }
 
+
+/*
+** {======================================================
+** Native versions of Path of Building's 64-bit flag helpers
+** =======================================================
+** Data/Global.lua defines OR64, AND64 and XOR64 in Lua (LuaJIT's bit
+** operations are 32-bit), and ModDB, ModStore and the calculation modules
+** call them in their hottest loops. 'luaL_pobnative' replaces each of them
+** with C code doing the same arithmetic, but only when the function is the
+** one below: same bytecode, same constants, same upvalue values (compared
+** with 'REF64' compiled here). An upstream change to them therefore keeps
+** the Lua code. The C versions take only number arguments and pass any
+** other call to the Lua function, so results and errors are the same.
+*/
+
+static const char REF64[] =
+"local HIGH_MASK_53 = 0x1FFFFF\n"
+"local bit_band, bit_bor, bit_bxor = bit.band, bit.bor, bit.bxor\n"
+"local m_floor = math.floor\n"
+"local function or2(a, b)\n"
+"	local high = bit_bor(m_floor(a / 0x100000000), m_floor(b / 0x100000000))\n"
+"	local low = bit_bor(a % 0x100000000, b % 0x100000000)\n"
+"	return bit_band(high, HIGH_MASK_53) * 0x100000000 + low\n"
+"end\n"
+"local function and2(a, b)\n"
+"	local high = bit_band(m_floor(a / 0x100000000), m_floor(b / 0x100000000))\n"
+"	local low = bit_band(a % 0x100000000, b % 0x100000000)\n"
+"	return bit_band(high, HIGH_MASK_53) * 0x100000000 + low\n"
+"end\n"
+"local function xor2(a, b)\n"
+"	local high = bit_bxor(m_floor(a / 0x100000000), m_floor(b / 0x100000000))\n"
+"	local low = bit_bxor(a % 0x100000000, b % 0x100000000)\n"
+"	return bit_band(high, HIGH_MASK_53) * 0x100000000 + low\n"
+"end\n"
+"function OR64(a, b, c, d, e, f, g, h)\n"
+"	if b == nil then return a or 0 end\n"
+"	local r = or2(a, b)\n"
+"	if c == nil then return r end\n"
+"	r = or2(r, c)\n"
+"	if d == nil then return r end\n"
+"	r = or2(r, d)\n"
+"	if e == nil then return r end\n"
+"	r = or2(r, e)\n"
+"	if f == nil then return r end\n"
+"	r = or2(r, f)\n"
+"	if g == nil then return r end\n"
+"	r = or2(r, g)\n"
+"	if h == nil then return r end\n"
+"	return or2(r, h)\n"
+"end\n"
+"function AND64(a, b, c, d, e, f, g, h)\n"
+"	if b == nil then return a or 0 end\n"
+"	local r = and2(a, b)\n"
+"	if c == nil then return r end\n"
+"	r = and2(r, c)\n"
+"	if d == nil then return r end\n"
+"	r = and2(r, d)\n"
+"	if e == nil then return r end\n"
+"	r = and2(r, e)\n"
+"	if f == nil then return r end\n"
+"	r = and2(r, f)\n"
+"	if g == nil then return r end\n"
+"	r = and2(r, g)\n"
+"	if h == nil then return r end\n"
+"	return and2(r, h)\n"
+"end\n"
+"function XOR64(a, b, c, d, e, f, g, h)\n"
+"	if b == nil then return a or 0 end\n"
+"	local r = xor2(a, b)\n"
+"	if c == nil then return r end\n"
+"	r = xor2(r, c)\n"
+"	if d == nil then return r end\n"
+"	r = xor2(r, d)\n"
+"	if e == nil then return r end\n"
+"	r = xor2(r, e)\n"
+"	if f == nil then return r end\n"
+"	r = xor2(r, f)\n"
+"	if g == nil then return r end\n"
+"	r = xor2(r, g)\n"
+"	if h == nil then return r end\n"
+"	return xor2(r, h)\n"
+"end\n";
+
+static const char *const names64[] = {"OR64", "AND64", "XOR64"};
+static const char refkey64 = 0;  /* registry key of REF64's functions */
+
+/* identical values: numbers compare bit for bit (so -0 differs from 0) */
+static int samevalue (const TValue *a, const TValue *b) {
+  if (ttypetag(a) != ttypetag(b)) return 0;
+  if (ttisfloat(a)) {
+    lua_Number x = fltvalue(a), y = fltvalue(b);
+    return memcmp(&x, &y, sizeof(lua_Number)) == 0;
+  }
+  return luaV_rawequalobj(a, b);
+}
+
+static int sameclosure (const TValue *a, const TValue *b, int depth);
+
+/* the same code, ignoring debug information */
+static int sameproto (const Proto *a, const Proto *b, int depth) {
+  int i;
+  if (depth > 8) return 0;
+  if (a->numparams != b->numparams || a->is_vararg != b->is_vararg ||
+      a->maxstacksize != b->maxstacksize || a->sizecode != b->sizecode ||
+      a->sizek != b->sizek || a->sizeupvalues != b->sizeupvalues ||
+      a->sizep != b->sizep)
+    return 0;
+  if (memcmp(a->code, b->code, a->sizecode * sizeof(Instruction)) != 0)
+    return 0;
+  for (i = 0; i < a->sizek; i++)
+    if (!samevalue(&a->k[i], &b->k[i])) return 0;
+  for (i = 0; i < a->sizeupvalues; i++) {
+    if (a->upvalues[i].instack != b->upvalues[i].instack ||
+        a->upvalues[i].idx != b->upvalues[i].idx ||
+        a->upvalues[i].kind != b->upvalues[i].kind)
+      return 0;
+  }
+  for (i = 0; i < a->sizep; i++)
+    if (!sameproto(a->p[i], b->p[i], depth + 1)) return 0;
+  return 1;
+}
+
+/* Lua closures with the same code and the same upvalue values */
+static int sameclosure (const TValue *a, const TValue *b, int depth) {
+  const LClosure *ca, *cb;
+  int i;
+  if (!ttisLclosure(a) || !ttisLclosure(b)) return samevalue(a, b);
+  ca = clLvalue(a); cb = clLvalue(b);
+  if (!sameproto(ca->p, cb->p, depth)) return 0;
+  for (i = 0; i < ca->nupvalues; i++) {
+    const TValue *ua = ca->upvals[i]->v.p, *ub = cb->upvals[i]->v.p;
+    if (ttisLclosure(ua) ? !sameclosure(ua, ub, depth + 1)
+                         : !samevalue(ua, ub))
+      return 0;
+  }
+  return 1;
+}
+
+static lua_Number op64 (int op, lua_Number a, lua_Number b) {
+  /* the steps of or2/and2/xor2, with 'bit' and '%' as the VM does them */
+  const lua_Number w = 4294967296.0;  /* 0x100000000 */
+  int ha = tobit(l_mathop(floor)(a / w)), hb = tobit(l_mathop(floor)(b / w));
+  lua_Number ma, mb;
+  int la, lb, high, low;
+  luai_nummod(NULL, a, w, ma);
+  luai_nummod(NULL, b, w, mb);
+  la = tobit(ma); lb = tobit(mb);
+  switch (op) {
+    case 0: high = ha | hb; low = la | lb; break;
+    case 1: high = ha & hb; low = la & lb; break;
+    default: high = ha ^ hb; low = la ^ lb; break;
+  }
+  return (lua_Number)(high & 0x1FFFFF) * w + (lua_Number)low;
+}
+
+static int native64 (lua_State *L) {
+  int op = (int)lua_tointeger(L, lua_upvalueindex(2));
+  int i, used, n = lua_gettop(L);
+  lua_Number r;
+  if (lua_isnoneornil(L, 2)) {  /* 'return a or 0' */
+    if (lua_toboolean(L, 1)) lua_settop(L, 1);
+    else lua_pushnumber(L, 0);
+    return 1;
+  }
+  /* the arguments used: up to the first nil after the second, at most 8 */
+  for (used = 2; used < 8 && !lua_isnoneornil(L, used + 1); used++) ;
+  for (i = 1; i <= used; i++)
+    if (lua_type(L, i) != LUA_TNUMBER) goto lua;
+  r = lua_tonumber(L, 1);
+  for (i = 2; i <= used; i++) r = op64(op, r, lua_tonumber(L, i));
+  lua_pushnumber(L, r);
+  return 1;
+ lua:  /* anything else: the Lua function */
+  lua_pushvalue(L, lua_upvalueindex(1));
+  lua_insert(L, 1);
+  lua_call(L, n, LUA_MULTRET);
+  return lua_gettop(L);
+}
+
+/* push the table of REF64's functions, compiling it the first time */
+static int pushref64 (lua_State *L) {
+  if (lua_rawgetp(L, LUA_REGISTRYINDEX, &refkey64) == LUA_TTABLE) return 1;
+  lua_pop(L, 1);
+  if (luaL_loadbufferx(L, REF64, sizeof(REF64) - 1, "=REF64", "t") != LUA_OK)
+    return 0;
+  lua_newtable(L);  /* environment: reads globals, keeps its own */
+  lua_newtable(L);
+  lua_pushglobaltable(L);
+  lua_setfield(L, -2, "__index");
+  lua_setmetatable(L, -2);
+  lua_pushvalue(L, -1);
+  lua_setupvalue(L, -3, 1);  /* _ENV */
+  lua_insert(L, -2);
+  if (lua_pcall(L, 0, 0, 0) != LUA_OK) return 0;
+  lua_pushvalue(L, -1);
+  lua_rawsetp(L, LUA_REGISTRYINDEX, &refkey64);
+  return 1;
+}
+
+LUALIB_API void luaL_pobnative (lua_State *L) {
+  int i, top = lua_gettop(L);
+  for (i = 0; i < 3; i++) {
+    if (lua_getglobal(L, names64[i]) != LUA_TFUNCTION ||
+        lua_iscfunction(L, -1)) {
+      lua_settop(L, top);
+      continue;
+    }
+    if (!pushref64(L)) {
+      lua_settop(L, top);
+      return;
+    }
+    lua_getfield(L, -1, names64[i]);
+    if (sameclosure(s2v(L->top.p - 1), s2v(L->top.p - 3), 0)) {
+      lua_pushvalue(L, top + 1);  /* the Lua function */
+      lua_pushinteger(L, i);
+      lua_pushcclosure(L, native64, 2);
+      lua_setglobal(L, names64[i]);
+    }
+    lua_settop(L, top);
+  }
+}
+
+static int pob_native (lua_State *L) {
+  luaL_pobnative(L);
+  return 0;
+}
+
+/* }====================================================== */
+
 LUALIB_API int luaopen_luautf8 (lua_State *L);  /* lua-utf8 (luautf8.c) */
 
 
@@ -709,4 +943,7 @@ LUALIB_API void luaL_openpoblibs (lua_State *L) {
   luaL_requiref(L, "jit", luaopen_jit, 1);
   lua_pop(L, 2);
   preload(L, "lua-utf8", luaopen_luautf8);
+  /* for hosts written in Lua (the test runner) */
+  lua_pushcfunction(L, pob_native);
+  lua_setfield(L, LUA_REGISTRYINDEX, "pobweb.native");
 }

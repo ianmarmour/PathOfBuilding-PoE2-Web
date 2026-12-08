@@ -256,6 +256,24 @@ end
 -- so hide our arguments from it.
 local specFiles = { unpack(arg) }
 for i = #arg, 1, -1 do arg[i] = nil end
+-- The browser host's LoadModule switches helpers it recognises to native
+-- code once a module has run (luaL_pobnative); do the same with the Lua
+-- LoadModule of _SimpleGraphic.def.lua. POBWEB_NATIVE=0 turns it off.
+local native = os.getenv("POBWEB_NATIVE") ~= "0" and debug.getregistry()["pobweb.native"]
+local l_dofile = dofile
+function dofile(name, ...)
+	if name ~= "_SimpleGraphic.def.lua" or not native then
+		return l_dofile(name, ...)
+	end
+	l_dofile(name, ...)
+	local function after(...)
+		native()
+		return ...
+	end
+	local loadModule, pLoadModule = LoadModule, PLoadModule
+	function LoadModule(...) return after(loadModule(...)) end
+	function PLoadModule(...) return after(pLoadModule(...)) end
+end
 dofile("HeadlessWrapper.lua")
 
 local function snapshot(t)

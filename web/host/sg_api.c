@@ -3,6 +3,7 @@
 ** follow SimpleGraphic; see the API summary at the top of ui_api.cpp.
 */
 #include "sg.h"
+#include "lpobcompat.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1350,6 +1351,7 @@ static int l_LoadModule(lua_State* L)
 	free(fileName);
 	lua_replace(L, 1);
 	lua_call(L, n - 1, LUA_MULTRET);
+	luaL_pobnative(L);  /* native code for helpers the module defined */
 	return lua_gettop(L);
 }
 
@@ -1373,6 +1375,7 @@ static int l_PLoadModule(lua_State* L)
 	if (err) {
 		return 1;
 	}
+	luaL_pobnative(L);  /* native code for helpers the module defined */
 	lua_pushnil(L);
 	lua_replace(L, 1);
 	return lua_gettop(L);

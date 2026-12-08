@@ -106,6 +106,18 @@ interface), so tables have LuaJIT's layout:
   each line, and this cut the instructions of a headless start by 13%;
 - `math.random` is LuaJIT's generator (Tausworthe, the same fixed initial
   seed), so seeded sequences match native ones exactly;
+- native code for Path of Building's 64-bit flag helpers (`OR64`, `AND64`,
+  `XOR64` in `Data/Global.lua`), which the mod and calculation code call in
+  its hottest loops. `luaL_pobnative`, which the host's `LoadModule` calls
+  after each module, swaps each of them for C only when it is exactly the
+  function upstream ships today: same bytecode, constants and upvalue values
+  as the copy compiled from `lpobcompat.c` (line numbers aside). If upstream
+  changes them, the Lua code stays. The C code does the same floating-point
+  steps as the Lua code, takes only number arguments and hands any other
+  call to the Lua function, so results and errors are identical (checked
+  against the Lua functions on random arguments, NaN, infinities, -0 and
+  non-numbers included). A full recalculation of a build takes 10% less
+  time;
 - `lua-utf8`: [starwing/luautf8](https://github.com/starwing/luautf8), the
   same commit (`d65ebfa`) SimpleGraphic ships, vendored unmodified in
   `luautf8/` and built through `luautf8.c`.
