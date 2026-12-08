@@ -80,6 +80,8 @@ def select_files(repo):
             rel = path.relative_to(repo)
             if not path.is_file():
                 continue
+            if rel.parts[0] == "web":  # the port and its build output
+                continue
             if include_files and not exclude_file(include_files, rel):
                 continue
             if include_dirs and not exclude_directory(include_dirs, rel):
