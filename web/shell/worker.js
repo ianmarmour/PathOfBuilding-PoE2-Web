@@ -698,9 +698,17 @@ function glDebugCheck() {
 	const gl = renderer.gl;
 	if (!glDebugInfo) {
 		glDebugInfo = true;
-		const ext = gl.getExtension('WEBGL_debug_renderer_info');
-		console.log(`[gldebug] ${ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR)} / ` +
-			`${ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)}; ` +
+		// RENDERER names the GPU in Firefox; Chromium and Safari mask it and
+		// still need the (in Firefox deprecated) debug extension
+		let vendor = gl.getParameter(gl.VENDOR), name = gl.getParameter(gl.RENDERER);
+		if (name === 'WebKit WebGL') {
+			const ext = gl.getExtension('WEBGL_debug_renderer_info');
+			if (ext) {
+				vendor = gl.getParameter(ext.UNMASKED_VENDOR_WEBGL);
+				name = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+			}
+		}
+		console.log(`[gldebug] ${vendor} / ${name}; ` +
 			`${gl.getParameter(gl.VERSION)}; texture units ${renderer.maxTexUnits}, max size ${renderer.maxTexSize}; ` +
 			`BC7 ${renderer.supportsBC7}, S3TC ${renderer.supportsS3TC}; lost ${gl.isContextLost()}`);
 	}

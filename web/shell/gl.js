@@ -322,6 +322,13 @@ export class Renderer {
 			const w = Math.max(1, s.width >> p.level);
 			const h = Math.max(1, s.height >> p.level);
 			const levelBytes = s.levelSizes[p.level];
+			// Start a level that would not fit what is left with a fresh
+			// budget, so it goes up in one call: a partial upload makes the
+			// browser clear the level first
+			if (p.row === 0 && levelBytes > budget - used &&
+				(used > 0 || (budget < this.uploadChunk && levelBytes <= this.uploadChunk))) {
+				break;
+			}
 			if (f.block) {
 				// Bands of whole block rows
 				const bw = Math.max(1, (w + 3) >> 2);
@@ -393,9 +400,13 @@ export class Renderer {
 			if (total > 0 && performance.now() - start >= this.uploadTime) {
 				break;
 			}
-			total += this.uploadStep(t, Math.min(this.uploadChunk, this.uploadMax - total));
+			const used = this.uploadStep(t, Math.min(this.uploadChunk, this.uploadMax - total));
+			total += used;
 			if (!t.pending) {
 				this.uploadQueue.shift();
+			} else if (used === 0) {
+				// Waiting for next frame's full budget
+				break;
 			}
 		}
 	}

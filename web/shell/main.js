@@ -560,6 +560,13 @@ async function start() {
 		showExit('This browser does not support OffscreenCanvas, which Path of Building needs. Please use a current version of Chrome, Edge, Firefox or Safari.');
 		return;
 	}
+	// The wasm uses try_table exception handling (Chrome 137, Firefox 131,
+	// Safari 18.4): a function holding an empty try_table
+	if (!WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0,
+		10, 8, 1, 6, 0, 31, 64, 0, 11, 11]))) {
+		showExit('This browser is too old for Path of Building. Please update to a current version of Chrome, Edge, Firefox or Safari.');
+		return;
+	}
 	if (navigator.keyboard && navigator.keyboard.getLayoutMap) {
 		try {
 			layoutMap = await navigator.keyboard.getLayoutMap();

@@ -26,10 +26,10 @@ OPT ?= -O3
 LTO ?= -flto
 CFLAGS := $(OPT) $(LTO) -std=gnu11 -D_GNU_SOURCE -Wall -Wno-unused-parameter -DZSTD_DISABLE_ASM -DZSTD_MULTITHREAD=0 \
 	-DNDEBUG -Ivm -Ihost -Ithird_party/zlib -Ithird_party/zstd -Ithird_party/stb -Ithird_party/bcdec \
-	-fwasm-exceptions -sSUPPORT_LONGJMP=wasm
+	-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sSUPPORT_LONGJMP=wasm
 
 # LDEXTRA=--profiling-funcs keeps function names for browser profiles
-LDFLAGS := $(OPT) $(LTO) $(LDEXTRA) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm \
+LDFLAGS := $(OPT) $(LTO) $(LDEXTRA) -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sSUPPORT_LONGJMP=wasm \
 	-sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createPob \
 	-sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=4GB \
 	-sSTACK_SIZE=8MB -sFORCE_FILESYSTEM=1 -lidbfs.js \
@@ -38,7 +38,7 @@ LDFLAGS := $(OPT) $(LTO) $(LDEXTRA) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm \
 	-sINCOMING_MODULE_JS_API=print,printErr,locateFile,instantiateWasm,noInitialRun,preRun \
 	--js-library shell/lib.js
 
-CODEC_LDFLAGS := $(OPT) $(LTO) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createCodec \
+CODEC_LDFLAGS := $(OPT) $(LTO) -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sSUPPORT_LONGJMP=wasm -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createCodec \
 	-sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=64MB -sMAXIMUM_MEMORY=4GB -sFILESYSTEM=0 \
 	-sEXPORTED_FUNCTIONS=_malloc,_free \
 	-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAP32,HEAPU32,UTF8ToString,stringToNewUTF8

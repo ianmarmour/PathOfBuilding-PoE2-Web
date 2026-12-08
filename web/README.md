@@ -32,7 +32,12 @@ The browser runs the same Lua program as the desktop application, on:
   start with the page and download several images at once. The images the
   program asked for first in the previous session are remembered (in an
   IndexedDB cache) and fetched and decoded while the program starts.
-  Uploads to the GPU take a few milliseconds of each frame.
+  Uploads to the GPU take a few milliseconds of each frame; each mip level
+  goes up in one call where it fits the frame's share, as a partial upload
+  makes the browser clear the level first.
+* The WebAssembly uses the current exception-handling instructions
+  (`try_table`; `-sWASM_LEGACY_EXCEPTIONS=0`), which need Chrome 137,
+  Firefox 131 or Safari 18.4; older browsers are told to update.
 * User data (builds, settings) is what the desktop version keeps in
   Documents: here it is kept in the browser's IndexedDB, and saved shortly
   after each change.
