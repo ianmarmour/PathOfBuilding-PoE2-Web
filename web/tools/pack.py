@@ -14,8 +14,9 @@ Output (in --out):
   app/<name>            every file, served as is: images are fetched from
                         here when first used, and the in-app update check
                         reads manifest.xml and changed files from here;
-  core.<hash>.pack.gz   every file except images, loaded into memory at
-                        start (one request);
+  core.<hash>.pack.zst  every file except images, loaded into memory at
+                        start (one request); .pack.gz when the zstd
+                        command is missing;
   files.json            the index: version, the core pack, and for every
                         lazily fetched file its size, image extent and a
                         content hash used to version its URL.
@@ -211,12 +212,18 @@ def main():
     index = json.dumps(entries, separators=(",", ":")).encode()
     raw = PACK_MAGIC + struct.pack("<I", len(index)) + index + b"".join(blobs)
     digest = hashlib.sha1(raw).hexdigest()[:12]
-    pack_name = f"core.{digest}.pack.gz"
+    # zstd -19 makes the pack about half the size gzip does (worker.js
+    # decodes it with codec.wasm); without the zstd command, gzip
+    zstd = shutil.which("zstd")
+    pack_name = f"core.{digest}.pack.{'zst' if zstd else 'gz'}"
     pack_path = out / pack_name
     if not pack_path.exists():
-        with open(pack_path, "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", compresslevel=9, mtime=0) as gz:
-            gz.write(raw)
-    for old in out.glob("core.*.pack.gz"):
+        if zstd:
+            subprocess.run([zstd, "-19", "-q", "-f", "--no-progress", "-o", str(pack_path)], input=raw, check=True)
+        else:
+            with open(pack_path, "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", compresslevel=9, mtime=0) as gz:
+                gz.write(raw)
+    for old in out.glob("core.*.pack.*"):
         if old.name != pack_name:
             old.unlink()
 

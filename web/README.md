@@ -24,7 +24,10 @@ The browser runs the same Lua program as the desktop application, on:
   whose draw commands equal the previous frame's is not redrawn.
 * Files are laid out as in an installed copy: `/app` holds the program
   (script and runtime path), `/user/Documents` the user's Documents folder.
-  The program's files, except images, come in one compressed pack at start;
+  The program's files, except images, come in one pack at start,
+  compressed with zstd (4 MB, about half of gzip; `tools/pack.py` falls
+  back to gzip where the `zstd` command is missing) and decoded with
+  `codec.wasm` as it downloads;
   images are fetched when first used, and decoded on other workers, which
   start with the page and download several images at once. The images the
   program asked for first in the previous session are remembered (in an

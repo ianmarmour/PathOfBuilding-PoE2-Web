@@ -92,8 +92,12 @@ jobs:
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: ${{ env.EMSDK_VERSION }}
+      - name: Install zstd (compresses the core pack)
+        run: command -v zstd || (sudo apt-get update && sudo apt-get install -y zstd)
       - name: Build web/dist
-        run: make -C web -j"$(nproc)"
+        run: |
+          make -C web -j"$(nproc)"
+          ls web/dist/core.*.pack.zst
       - uses: actions/upload-artifact@v4
         if: env.DEPLOY == 'true'
         with:

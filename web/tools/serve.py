@@ -13,6 +13,7 @@ TYPES = {
     ".wasm": "application/wasm",
     ".json": "application/json",
     ".gz": "application/octet-stream",
+    ".zst": "application/octet-stream",
 }
 
 

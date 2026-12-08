@@ -358,22 +358,77 @@ async function fetchCore(name, expectedSize) {
 			controller.enqueue(chunk);
 		},
 	});
-	const stream = res.body.pipeThrough(counter).pipeThrough(new DecompressionStream('gzip'));
+	const zstd = name.endsWith('.zst');
+	const stream = res.body.pipeThrough(counter);
 	const buf = new Uint8Array(expectedSize);
+	const off = zstd ? await unzstd(stream, buf) : await copyStream(stream.pipeThrough(new DecompressionStream('gzip')), buf);
+	if (off !== expectedSize) {
+		throw new Error('Program files are incomplete');
+	}
+	return buf;
+}
+
+async function copyStream(stream, buf) {
 	let off = 0;
 	const reader = stream.getReader();
 	for (;;) {
 		const { done, value } = await reader.read();
 		if (done) {
-			break;
+			return off;
+		}
+		if (off + value.length > buf.length) {
+			throw new Error('Program files are damaged');
 		}
 		buf.set(value, off);
 		off += value.length;
 	}
-	if (off !== expectedSize) {
-		throw new Error('Program files are incomplete');
+}
+
+/* Decompresses a zstd stream into buf as it downloads, with the decoder in
+ * codec.wasm (zstd packs about half the size of gzip, and browsers have no
+ * zstd DecompressionStream) */
+async function unzstd(stream, buf) {
+	const { default: createCodec } = await import('./codec.mjs');
+	const codec = await createCodec({ locateFile: (path) => new URL(path, base).href });
+	const OUT = 1 << 20;
+	const out = codec._malloc(OUT);
+	const posPtr = codec._malloc(4);
+	let inPtr = 0, inCap = 0, off = 0;
+	if (!codec._unzstd_begin()) {
+		throw new Error('Out of memory');
 	}
-	return buf;
+	try {
+		const reader = stream.getReader();
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) {
+				return off;
+			}
+			if (value.length > inCap) {
+				codec._free(inPtr);
+				inCap = value.length;
+				inPtr = codec._malloc(inCap);
+			}
+			codec.HEAPU8.set(value, inPtr);
+			codec.HEAPU32[posPtr >> 2] = 0;
+			for (;;) {
+				const n = codec._unzstd_feed(inPtr, value.length, posPtr, out, OUT);
+				if (n < 0 || off + n > buf.length) {
+					throw new Error('Program files are damaged');
+				}
+				buf.set(codec.HEAPU8.subarray(out, out + n), off);
+				off += n;
+				if (n < OUT && codec.HEAPU32[posPtr >> 2] >= value.length) {
+					break;
+				}
+			}
+		}
+	} finally {
+		codec._unzstd_end();
+		codec._free(inPtr);
+		codec._free(posPtr);
+		codec._free(out);
+	}
 }
 
 function unpackCore(FS, pack) {

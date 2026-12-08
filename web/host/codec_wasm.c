@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <emscripten.h>
+#include "zstd.h"
 
 static int32_t result[26];
 static codec_image_t img;
@@ -58,4 +59,36 @@ EMSCRIPTEN_KEEPALIVE void codec_release(void)
 		codec_free(&img);
 		haveImg = false;
 	}
+}
+
+/*
+** Streaming zstd decompression, for the core pack (worker.js fetchCore):
+** unzstd_begin(), then unzstd_feed() for each downloaded chunk: it decodes
+** from in[*inPos..inLen) into out[0..outCap) and returns the bytes written
+** (call again while it fills out or input remains), or -1 on an error.
+** unzstd_end() frees the decoder.
+*/
+static ZSTD_DStream* unzstd;
+
+EMSCRIPTEN_KEEPALIVE int unzstd_begin(void)
+{
+	if (!unzstd) {
+		unzstd = ZSTD_createDStream();
+	}
+	return unzstd && !ZSTD_isError(ZSTD_initDStream(unzstd));
+}
+
+EMSCRIPTEN_KEEPALIVE int32_t unzstd_feed(const uint8_t* in, size_t inLen, size_t* inPos, uint8_t* out, size_t outCap)
+{
+	ZSTD_inBuffer ib = { in, inLen, *inPos };
+	ZSTD_outBuffer ob = { out, outCap, 0 };
+	size_t r = ZSTD_decompressStream(unzstd, &ob, &ib);
+	*inPos = ib.pos;
+	return ZSTD_isError(r) ? -1 : (int32_t)ob.pos;
+}
+
+EMSCRIPTEN_KEEPALIVE void unzstd_end(void)
+{
+	ZSTD_freeDStream(unzstd);
+	unzstd = NULL;
 }
