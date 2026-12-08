@@ -75,7 +75,8 @@ is checked with the server on each visit, as Cloudflare does by default.
 URL parameters for diagnostics: `?console` (the program's console output in
 the browser console), `?timing` (startup milestones, and frame rate and
 frame times every 2 s), `?norender` (skip the GPU work, to tell script time
-from rendering time).
+from rendering time), `?gldebug` (the GPU and driver the browser reports,
+and any WebGL error after each frame).
 
 ## Network access
 

@@ -691,6 +691,24 @@ function frameStats(now, f0, f1, f2) {
 	}
 }
 
+/* ?gldebug: report the GPU and any WebGL errors (each frame; getError
+ * waits for the GPU, so only when asked) */
+let glDebugInfo = false;
+function glDebugCheck() {
+	const gl = renderer.gl;
+	if (!glDebugInfo) {
+		glDebugInfo = true;
+		const ext = gl.getExtension('WEBGL_debug_renderer_info');
+		console.log(`[gldebug] ${ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR)} / ` +
+			`${ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)}; ` +
+			`${gl.getParameter(gl.VERSION)}; texture units ${renderer.maxTexUnits}, max size ${renderer.maxTexSize}; ` +
+			`BC7 ${renderer.supportsBC7}, S3TC ${renderer.supportsS3TC}; lost ${gl.isContextLost()}`);
+	}
+	for (let e = gl.getError(), n = 0; e !== gl.NO_ERROR && n < 8; e = gl.getError(), n++) {
+		console.warn(`[gldebug] WebGL error 0x${e.toString(16)} (${renderer.textures.size} textures, ${renderer.uploadQueue.length} uploading)`);
+	}
+}
+
 function frame(now) {
 	framePending = false;
 	if (exited) {
@@ -707,6 +725,17 @@ function frame(now) {
 	renderer.processUploads();
 	const f1 = performance.now();
 	const r = Module._pobweb_frame();
+	if (params.gldebug !== undefined) {
+		glDebugCheck();
+	}
+	if (renderer.drewPending) {
+		// Part of this frame was drawn without its pixels: draw the next one
+		// even if it is the same (the program's view of a texture is "loaded"
+		// once decoded, while the upload to the GPU can take a few frames, and
+		// a lost context uploads everything again)
+		renderer.drewPending = false;
+		Module._pobweb_invalidate();
+	}
 	if (params.timing !== undefined) {
 		frameStats(now, f0, f1, performance.now());
 		if (started && !imagesShown && loader.pending === 0 && renderer.uploadQueue.length === 0) {

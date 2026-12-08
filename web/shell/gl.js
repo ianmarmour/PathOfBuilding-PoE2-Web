@@ -73,9 +73,11 @@ export class Renderer {
 		this.lost = false;
 		canvas.addEventListener('webglcontextlost', (e) => {
 			e.preventDefault();
+			console.warn('WebGL context lost: textures will be uploaded again when it is restored');
 			this.lost = true;
 		});
 		canvas.addEventListener('webglcontextrestored', () => {
+			console.warn('WebGL context restored');
 			this.lost = false;
 			this.init();
 			if (this.onContextRestored) {
@@ -292,7 +294,7 @@ export class Renderer {
 		const tex = gl.createTexture();
 		gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
 		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_BASE_LEVEL, 0);
-		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, s.levels);
+		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, s.levels - 1);
 		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, s.levels === 1 ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
 		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, (t.flags & TF_NEAREST) ? gl.NEAREST : gl.LINEAR);
 		if (this.extAniso) {
@@ -467,13 +469,22 @@ export class Renderer {
 		const units = this.maxTexUnits;
 		const bound = this.boundTex || (this.boundTex = new Array(units).fill(null));
 		bound.fill(undefined);
+		// Set when a texture drew as transparent because its pixels are not
+		// on the GPU yet (still uploading, or uploading again after a lost
+		// context): the frame must then be drawn again even if the program
+		// draws the same thing, see worker.js frame()
+		this.drewPending = false;
 		for (let b = 0; b < numBatches; b++) {
 			const o = b * stride;
 			gl.scissor(batches[o], batches[o + 1], batches[o + 2], batches[o + 3]);
 			const numTex = batches[o + 4];
 			for (let i = 0; i < numTex; i++) {
-				const t = this.textures.get(batches[o + 5 + i]);
+				const id = batches[o + 5 + i];
+				const t = this.textures.get(id);
 				const glTex = t && t.done ? t.glTex : this.emptyTex;
+				if (glTex === this.emptyTex && id) {
+					this.drewPending = true;
+				}
 				if (bound[i] !== glTex) {
 					gl.activeTexture(gl.TEXTURE0 + i);
 					gl.bindTexture(gl.TEXTURE_2D_ARRAY, glTex);
