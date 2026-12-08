@@ -43,7 +43,7 @@ CODEC_LDFLAGS := $(OPT) $(LTO) -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -sENVIRO
 	-sEXPORTED_FUNCTIONS=_malloc,_free \
 	-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAP32,HEAPU32,UTF8ToString,stringToNewUTF8
 
-SHELL_FILES := $(wildcard shell/*.js shell/*.html shell/*.css)
+SHELL_FILES := $(wildcard shell/*.js shell/*.html shell/*.css) shell/_headers
 
 all: $(DIST)/pob.mjs $(DIST)/codec.mjs $(DIST)/.shell $(DIST)/.pack
 

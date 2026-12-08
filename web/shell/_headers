@@ -1,0 +1,9 @@
+# Cloudflare static asset headers (see README.md, "Deploying").
+# The core pack's name carries its content hash, and files under /app/ are
+# only ever requested with ?v=<content hash>, so a cached copy never goes
+# stale: browsers can use it without asking the server again.
+/core.*
+  Cache-Control: public, max-age=31536000, immutable
+
+/app/*
+  Cache-Control: public, max-age=31536000, immutable

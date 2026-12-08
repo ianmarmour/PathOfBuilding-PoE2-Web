@@ -63,6 +63,12 @@ Workers" template with the domain's zone included. By hand:
 `npx wrangler@4 deploy --config web/wrangler.toml` after writing
 `{"corsProxy":"/proxy?url={url}"}` to `web/dist/config.json`.
 
+`shell/_headers` lets browsers keep the core pack and the files fetched on
+demand without asking the server again on later visits: the pack's name
+carries its content hash and the other files are requested with
+`?v=<content hash>`, so a new version is always a new URL. Everything else
+is checked with the server on each visit, as Cloudflare does by default.
+
 URL parameters for diagnostics: `?console` (the program's console output in
 the browser console), `?timing` (startup milestones, and frame rate and
 frame times every 2 s), `?norender` (skip the GPU work, to tell script time
