@@ -656,13 +656,22 @@ Item Level: 80
 		assert.are.equals(1, spec.nodes[35660].allocMode)
 	end)
 
+	it("saves and loads weapon set 3 passives", function()
+		allocNode(build.spec, 35660, 3)
+		allocNode(build.spec, 18548, 3)
+		loadBuildFromXML(build:SaveDB("test"))
+		assert.are.equals(3, build.spec.nodes[35660].allocMode)
+		assert.are.equals(3, build.spec.nodes[18548].allocMode)
+	end)
+
 	it("weapon-set allocation paths around jewel sockets", function()
 		local spec = build.spec
-		allocNode(spec, 56651, 0)
-		local socket = spec.nodes[60735]
-		assert.truthy(isValueInArray(spec.nodes[26432].path, socket))
+		allocNode(spec, 3775, 0)
+		local socket = spec.nodes[23788]
+		assert.are.equals("Jewel Socket", socket.dn)
+		assert.truthy(isValueInArray(spec.nodes[11153].path, socket))
 
-		allocNode(spec, 26432, 1)
+		allocNode(spec, 11153, 1)
 
 		assert.are_not.equals(true, socket.alloc)
 	end)
