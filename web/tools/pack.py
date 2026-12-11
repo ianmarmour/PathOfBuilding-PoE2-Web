@@ -230,6 +230,7 @@ def main():
     # The index of lazily fetched files
     infos = image_info(args.imginfo, [files[n][1] for n in lazy_names])
     lazy = {}
+    undecodable = []
     for name in lazy_names:
         path = files[name][1]
         data = path.read_bytes()
@@ -238,7 +239,13 @@ def main():
         if name in parts:
             lazy[name].append(parts[name])
         if w == 0:
-            print(f"warning: no image information for {name}", file=sys.stderr)
+            undecodable.append(name)
+    if undecodable:
+        # The page would draw these as blank squares: a format or variant
+        # the decoder (host/codec.c) does not support
+        for name in undecodable:
+            print(f"error: cannot decode {name} (host/codec.c)", file=sys.stderr)
+        sys.exit(1)
     index = {
         "version": version,
         "core": pack_name,

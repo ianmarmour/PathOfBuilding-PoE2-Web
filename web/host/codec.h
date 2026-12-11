@@ -1,7 +1,8 @@
 /*
 ** Image decoding for the browser host: the formats SimpleGraphic loads
 ** (core/core_image.cpp), decoded the same way (stb_image for PNG/JPEG, the
-** SimpleGraphic TGA reader, DDS optionally compressed with zstd).
+** SimpleGraphic TGA reader, DDS optionally compressed with zstd, libwebp
+** for WebP).
 **
 ** This file is compiled twice: into the main module (synchronous loads) and
 ** into codec.wasm, which the decode workers run (asynchronous loads).
