@@ -15,6 +15,12 @@
 # Scheduled workflows run from the default branch: the port's branch must
 # be the repository's default. GitHub pauses schedules after 60 days
 # without activity in the repository; each merge counts as activity.
+#
+# GitHub refuses pushes made with the workflow's own token that change a
+# file under .github/workflows, which upstream's commits sometimes do: the
+# pushes use the SYNC_TOKEN repository secret when it is set, a
+# fine-grained personal access token for this repository with the
+# "Contents" and "Workflows" permissions set to "Read and write".
 name: Web upstream sync
 on:
   schedule:
@@ -38,6 +44,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # the pushes below use it (see SYNC_TOKEN above)
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - name: Merge upstream's dev branch
         id: merge
         env:
