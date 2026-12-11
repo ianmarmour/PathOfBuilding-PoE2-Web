@@ -712,6 +712,26 @@ describe("TestSkills", function()
 		assert.are.equals(0, build.calcsTab.mainOutput.ManaCost)
 	end)
 
+	it("Gem Studded applies every most numerous support colour", function()
+		build.configTab.input.customMods = "Skills Cost Life instead of Mana\nBlue: Skills have 30% less cost"
+		build.configTab:BuildModList()
+		build.skillsTab:PasteSocketGroup("Ball Lightning 1/0  1\n")
+		runCallback("OnFrame")
+		local conditions = build.calcsTab.mainEnv.modDB.conditions
+		assert.is_not_true(conditions.MostNumerousRedSocketedSupports)
+		assert.is_not_true(conditions.MostNumerousGreenSocketedSupports)
+		assert.is_not_true(conditions.MostNumerousBlueSocketedSupports)
+		assert.are.equals(9, build.calcsTab.mainOutput.LifeCost)
+
+		build.skillsTab:PasteSocketGroup("Fireball 1/0  1\nAftershock I 1/0  1\nControlled Destruction 1/0  1\n")
+		runCallback("OnFrame")
+		conditions = build.calcsTab.mainEnv.modDB.conditions
+		assert.is_true(conditions.MostNumerousRedSocketedSupports)
+		assert.is_not_true(conditions.MostNumerousGreenSocketedSupports)
+		assert.is_true(conditions.MostNumerousBlueSocketedSupports)
+		assert.are.equals(7, build.calcsTab.mainOutput.LifeCost)
+	end)
+
 	it("Test socket group pasting with corruption levels and count", function()
 		build.skillsTab:PasteSocketGroup("Wave of Frost 20/0  3 C+1\n Culmination I 1/0  1")
 		assert.are.equals(3, build.skillsTab.socketGroupList[1].gemList[1].count)
@@ -1249,6 +1269,7 @@ describe("TestSkills", function()
 
 		local avgNoCharges = build.calcsTab.mainOutput.AverageDamage
 		local avgBurstNoCharges = build.calcsTab.mainOutput.AverageBurstDamage
+		local speedNoCharges = build.calcsTab.mainOutput.Speed
 
 		-- Burst isn't calculated with no charges
 		assert.truthy(avgNoCharges)
@@ -1269,6 +1290,8 @@ describe("TestSkills", function()
 		-- Strikes 2 times per charge
 		assert.True(avgNoCharges * 4 <= avgBurstCharges)
 		assert.True(avgBurstCharges <= avgNoCharges * 6)
+		-- Only the 4 additional strikes have 285% more Attack Speed
+		assert.are.near(5 / (1 + 4 / 3.85), build.calcsTab.mainOutput.Speed / speedNoCharges, 0.01)
 
 
 		-- One with the Storm strikes 2 additional times
@@ -1513,23 +1536,29 @@ describe("TestSkills", function()
 
 	it("Test granted skills with exposure stats make exposure configurable", function()
 		build.skillsTab:PasteSocketGroup("Fireball 20/0  1")
-		local spec = build.spec
-		local brewConcoctionNode = spec.nodes[57141]
-		assert.is_true(spec:SwitchVariantNode(brewConcoctionNode.id, 18940))
-		brewConcoctionNode.alloc = true
-		spec.allocNodes[brewConcoctionNode.id] = brewConcoctionNode
-		build.buildFlag = true
 		runCallback("OnFrame")
-		build.calcsTab.input.skill_number = 1
-		build.buildFlag = true
+		assert.is_false(build.configTab.varControls.conditionEnemyFireExposure:shown())
+
+		build.itemsTab:CreateDisplayItemFromRaw([[
+			New Item
+			Ruby Ring
+			Implicits: 0
+			Grants Skill: Shattering Concoction
+		]])
+		local item = build.itemsTab.displayItem
+		build.itemsTab:AddDisplayItem()
 		runCallback("OnFrame")
 
 		assert.are.equals("Fireball", build.calcsTab.mainEnv.player.mainSkill.activeEffect.grantedEffect.name)
-		local grantedGroup = findGrantedGroup("sourceNode", brewConcoctionNode)
+		local grantedGroup = findGrantedGroup("sourceItem", item)
 		assert.is_not_nil(grantedGroup)
 		assert.are.equals("ShatteringConcoctionPlayer", grantedGroup.gemList[1].skillId)
 		assert.True(build.calcsTab.mainEnv.player.modDB:GetCondition("CanApplyFireExposure"))
 		assert.True(build.configTab.varControls.conditionEnemyFireExposure:shown())
+
+		build.itemsTab.slots["Ring 1"]:SetSelItemId(0)
+		recalculate()
+		assert.is_false(build.configTab.varControls.conditionEnemyFireExposure:shown())
 	end)
 
 	it("uses an auxiliary curse's assigned weapon-set passives for a different-set main skill", function()
