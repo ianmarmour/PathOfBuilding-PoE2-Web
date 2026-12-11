@@ -23,6 +23,8 @@
 
 #include "zstd.h"
 
+#include "src/webp/decode.h"
+
 static int failed(const char** err, const char* msg)
 {
 	if (err) *err = msg;
@@ -237,6 +239,38 @@ static int loadSTB(const uint8_t* buf, size_t len, int kind, int headerOnly, cod
 	}
 	int rc = codec_from_raw(comp, x, y, data, img);
 	stbi_image_free(data);
+	return rc ? failed(err, "invalid image size") : 0;
+}
+
+/* ===========
+** WebP images through libwebp (third_party/libwebp): RGBA when the image
+** has alpha, otherwise RGB, as PNG
+*/
+
+static int loadWebP(const uint8_t* buf, size_t len, int headerOnly, codec_image_t* img, const char** err)
+{
+	WebPBitstreamFeatures features;
+	if (WebPGetFeatures(buf, len, &features) != VP8_STATUS_OK) {
+		return failed(err, "cannot read image file (file is corrupt?)");
+	}
+	if (features.has_animation) {
+		return failed(err, "unsupported image file format");
+	}
+	if (headerOnly) {
+		img->width = features.width;
+		img->height = features.height;
+		img->layers = 1;
+		img->levels = 1;
+		return 0;
+	}
+	int comp = features.has_alpha ? 4 : 3;
+	int x, y;
+	uint8_t* data = comp == 4 ? WebPDecodeRGBA(buf, len, &x, &y) : WebPDecodeRGB(buf, len, &x, &y);
+	if (!data) {
+		return failed(err, "cannot decode image file");
+	}
+	int rc = codec_from_raw(comp, x, y, data, img);
+	WebPFree(data);
 	return rc ? failed(err, "invalid image size") : 0;
 }
 
@@ -463,6 +497,9 @@ int codec_load(const uint8_t* buf, size_t len, const char* nameHint, int headerO
 	}
 	if (magic == DDS_MAGIC) {
 		return loadDDS(buf, len, headerOnly, img, err);
+	}
+	if (magic == 0x46464952u && len >= 12 && memcmp(buf + 8, "WEBP", 4) == 0) {  /* RIFF....WEBP */
+		return loadWebP(buf, len, headerOnly, img, err);
 	}
 	if ((buf[1] == 0 && (buf[2] == 2 || buf[2] == 3 || buf[2] == 10 || buf[2] == 11)) || (buf[1] == 1 && (buf[2] == 1 || buf[2] == 9))) {
 		return loadTGA(buf, len, headerOnly, img, err);

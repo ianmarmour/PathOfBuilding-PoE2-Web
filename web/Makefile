@@ -16,7 +16,8 @@ HOST_SRCS := host/sg_main.c host/sg_api.c host/sg_render.c host/sg_font.c \
 ZLIB_SRCS := $(addprefix third_party/zlib/,adler32.c compress.c crc32.c deflate.c \
 	inffast.c inflate.c inftrees.c trees.c uncompr.c zutil.c)
 ZSTD_SRCS := $(wildcard third_party/zstd/common/*.c) $(wildcard third_party/zstd/decompress/*.c)
-CODEC_SRCS := host/codec.c host/codec_wasm.c $(ZSTD_SRCS)
+WEBP_SRCS := $(wildcard third_party/libwebp/src/dec/*.c third_party/libwebp/src/dsp/*.c third_party/libwebp/src/utils/*.c)
+CODEC_SRCS := host/codec.c host/codec_wasm.c $(ZSTD_SRCS) $(WEBP_SRCS)
 
 HDRS := $(wildcard vm/*.h) $(wildcard host/*.h) vm/luautf8/lutf8lib.c
 
@@ -25,7 +26,7 @@ OPT ?= -O3
 # interpreter loop (a few percent of frame time)
 LTO ?= -flto
 CFLAGS := $(OPT) $(LTO) -std=gnu11 -D_GNU_SOURCE -Wall -Wno-unused-parameter -DZSTD_DISABLE_ASM -DZSTD_MULTITHREAD=0 \
-	-DNDEBUG -Ivm -Ihost -Ithird_party/zlib -Ithird_party/zstd -Ithird_party/stb -Ithird_party/bcdec \
+	-DNDEBUG -Ivm -Ihost -Ithird_party/zlib -Ithird_party/zstd -Ithird_party/stb -Ithird_party/bcdec -Ithird_party/libwebp \
 	-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sSUPPORT_LONGJMP=wasm
 
 # LDEXTRA=--profiling-funcs keeps function names for browser profiles
@@ -47,7 +48,7 @@ SHELL_FILES := $(wildcard shell/*.js shell/*.html shell/*.css) shell/_headers
 
 all: $(DIST)/pob.mjs $(DIST)/codec.mjs $(DIST)/.shell $(DIST)/.pack
 
-POB_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(VM_SRCS) $(HOST_SRCS) $(ZLIB_SRCS) $(ZSTD_SRCS))
+POB_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(VM_SRCS) $(HOST_SRCS) $(ZLIB_SRCS) $(ZSTD_SRCS) $(WEBP_SRCS))
 CODEC_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(CODEC_SRCS))
 
 $(BUILD)/%.o: %.c $(HDRS)
@@ -69,10 +70,10 @@ $(DIST)/.shell: $(SHELL_FILES)
 
 # Image extents for the asset index, from the same decoder (built natively)
 HOSTCC ?= cc
-$(BUILD)/imginfo: tools/imginfo.c host/codec.c host/codec.h $(ZSTD_SRCS)
+$(BUILD)/imginfo: tools/imginfo.c host/codec.c host/codec.h $(ZSTD_SRCS) $(WEBP_SRCS)
 	@mkdir -p $(BUILD)
 	$(HOSTCC) -O2 -DZSTD_DISABLE_ASM -DZSTD_MULTITHREAD=0 -Ihost -Ithird_party/zstd -Ithird_party/stb -Ithird_party/bcdec \
-		-o $@ tools/imginfo.c host/codec.c $(ZSTD_SRCS) -lm
+		-Ithird_party/libwebp -o $@ tools/imginfo.c host/codec.c $(ZSTD_SRCS) $(WEBP_SRCS) -lm
 
 # The program files: always repacked, the packer skips unchanged output
 $(DIST)/.pack: $(BUILD)/imginfo FORCE

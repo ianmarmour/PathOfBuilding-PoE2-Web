@@ -15,7 +15,7 @@ The browser runs the same Lua program as the desktop application, on:
 | `shell/` | The page (`index.html`, `main.js`: input, clipboard, links) and the worker that runs the program (`worker.js`, WebGL 2 renderer `gl.js`, image loading `textures.js`, `decoder.js`) |
 | `tools/` | `pack.py` packs the program files, `serve.py` serves a build locally, `cors-proxy.js` the network proxy (see below) |
 | `tests/` | Native build of the VM and a busted-compatible runner for upstream's spec suite |
-| `third_party/` | zlib, zstd, stb, bcdec |
+| `third_party/` | zlib, zstd, stb, bcdec, libwebp (decoder) |
 
 ## How it runs
 
