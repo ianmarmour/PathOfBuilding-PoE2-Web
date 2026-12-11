@@ -3,8 +3,8 @@
 -- Runs upstream's spec/System/*_spec.lua with any Lua VM (our patched VM or
 -- LuaJIT) without installing busted, so that results can be compared
 -- test by test. It mirrors the parts of busted 2 the suite uses: describe/it,
--- setup/teardown, before_each/after_each, pending, stub, tag exclusion and
--- the luassert modifiers/predicates.
+-- setup/teardown, before_each/after_each, pending, finally, spy/stub, tag
+-- exclusion and the luassert modifiers/predicates.
 --
 -- Usage (from upstream's src/ directory, like busted's .busted config):
 --   <lua> ../web/tests/minibusted.lua ../spec/System/TestFoo_spec.lua ...
@@ -80,56 +80,142 @@ end
 
 local ignoredWords = { is = true, are = true, has = true, was = true, does = true, the = true, a = true, an = true, to = true, be = true }
 
+-- Splits a luassert key such as "is_not_true" into its negation and the
+-- predicate name ("true"); nil when the key holds modifiers only
+local function parseKey(key, negated)
+	local neg = negated
+	local words = { }
+	for word in key:gmatch("[^_]+") do
+		word = word:lower()
+		if word == "not" or word == "no" then
+			neg = not neg
+		elseif not ignoredWords[word] then
+			table.insert(words, word)
+		end
+	end
+	return neg, #words > 0 and table.concat(words, "_") or nil
+end
+
+local function checker(pred, neg)
+	return function(...)
+		local ok, msg = pred(...)
+		if neg then
+			ok = not ok
+			msg = "(negated) " .. tostring(msg)
+		end
+		if not ok then
+			error(msg, 2)
+		end
+		return ...
+	end
+end
+
+-- Predicates on a spy or stub: assert.spy(s).was_called(n),
+-- assert.spy(s).was_not_called(), assert.stub(s).was_called_with(...)
+local spyPredicates = {
+	called = function(s, n)
+		if n == nil then
+			return #s.calls > 0, "expected to be called, was called " .. #s.calls .. " time(s)"
+		end
+		return #s.calls == n, "expected to be called " .. n .. " time(s), was called " .. #s.calls .. " time(s)"
+	end,
+	called_with = function(s, ...)
+		local args = { n = select("#", ...), ... }
+		for _, call in ipairs(s.calls) do
+			if call.n == args.n and deepEqual(call, args) then
+				return true, "expected not to be called with " .. fmt(args)
+			end
+		end
+		return false, "expected to be called with " .. fmt(args)
+	end,
+}
+spyPredicates.called_at_least = function(s, n)
+	return #s.calls >= n, "expected to be called at least " .. n .. " time(s), was called " .. #s.calls .. " time(s)"
+end
+
+local function makeSpyAssert(s, negated)
+	return setmetatable({ }, {
+		__index = function(_, key)
+			local neg, name = parseKey(key, negated)
+			if not name then
+				return makeSpyAssert(s, neg)
+			end
+			local pred = spyPredicates[name]
+			if not pred then
+				error("minibusted: unsupported spy assertion '" .. key .. "'", 2)
+			end
+			local check = checker(pred, neg)
+			return function(...) check(s, ...) end
+		end,
+	})
+end
+
 local function makeAssert(negated)
 	return setmetatable({ }, {
 		__call = function(_, ...) return realAssert(...) end,
 		__index = function(_, key)
-			local neg = negated
-			local words = { }
-			for word in key:gmatch("[^_]+") do
-				word = word:lower()
-				if word == "not" or word == "no" then
-					neg = not neg
-				elseif not ignoredWords[word] then
-					table.insert(words, word)
-				end
-			end
-			if #words == 0 then
+			local neg, name = parseKey(key, negated)
+			if not name then
 				return makeAssert(neg)
 			end
-			local name = table.concat(words, "_")
+			if name == "spy" or name == "stub" then
+				return function(s) return makeSpyAssert(s, neg) end
+			end
 			local pred = predicates[name]
 			if not pred then
 				error("minibusted: unsupported assertion '" .. key .. "'", 2)
 			end
-			return function(...)
-				local ok, msg = pred(...)
-				if neg then
-					ok = not ok
-					msg = "(negated) " .. tostring(msg)
-				end
-				if not ok then
-					error(msg, 2)
-				end
-				return ...
-			end
+			return checker(pred, neg)
 		end,
 	})
 end
 
 assert = makeAssert(false)
 
-function stub(obj, name)
-	local orig = obj[name]
+-- A callable that records its calls (with the arguments, n = their count)
+-- and passes them to fn
+local function newSpy(fn)
 	local s = { calls = { } }
-	obj[name] = function(...)
-		table.insert(s.calls, { ... })
+	function s:clear()
+		self.calls = { }
+		return self
 	end
+	return setmetatable(s, {
+		__call = function(self, ...)
+			table.insert(self.calls, { n = select("#", ...), ... })
+			if fn then
+				return fn(...)
+			end
+		end,
+	})
+end
+
+-- Replaces obj[name] with a spy that calls through to impl; revert() puts
+-- back the original
+local function wrap(obj, name, impl)
+	local orig = obj[name]
+	local s = newSpy(impl or orig)
+	obj[name] = s
 	function s:revert()
 		obj[name] = orig
 	end
 	return s
 end
+
+spy = {
+	new = newSpy,
+	on = function(obj, name) return wrap(obj, name) end,
+	is_spy = function(v) return type(v) == "table" and type(v.calls) == "table" end,
+}
+setmetatable(spy, { __call = function(_, fn) return newSpy(fn) end })
+
+-- A spy that does nothing in place of obj[name] (or runs impl)
+local function newStub(obj, name, impl)
+	return wrap(obj, name, impl or function() end)
+end
+stub = setmetatable({ new = newStub }, {
+	__call = function(_, ...) return newStub(...) end,
+})
 
 -- }======================================================================
 
@@ -171,6 +257,14 @@ function setup(fn) table.insert(current.setup, fn) end
 function teardown(fn) table.insert(current.teardown, fn) end
 function before_each(fn) table.insert(current.before, fn) end
 function after_each(fn) table.insert(current.after, fn) end
+-- Cleanup for the running test, run when it ends, passed or failed
+local finalizers
+function finally(fn)
+	if not finalizers then
+		error("minibusted: finally() outside of a test", 2)
+	end
+	table.insert(finalizers, fn)
+end
 lazy_setup, strict_setup = setup, setup
 lazy_teardown, strict_teardown = teardown, teardown
 
@@ -236,8 +330,15 @@ local function runBlock(block, excluded)
 			else
 				local err = runHooks(chain(block, "before", true))
 				if not err then
+					finalizers = { }
 					local ok, e = xpcall(child.fn, traceback)
 					if not ok then err = e end
+					local list = finalizers
+					finalizers = nil
+					for i = #list, 1, -1 do
+						local fok, fe = xpcall(list[i], traceback)
+						if not fok then err = err or fe end
+					end
 				end
 				local afterErr = runHooks(chain(block, "after", false))
 				err = err or afterErr

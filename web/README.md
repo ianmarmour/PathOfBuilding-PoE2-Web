@@ -71,6 +71,13 @@ Workers" template with the domain's zone included. By hand:
 `npx wrangler@4 deploy --config web/wrangler.toml` after writing
 `{"corsProxy":"/proxy?url={url}"}` to `web/dist/config.json`.
 
+The `Web upstream sync` workflow merges upstream's changes every 15
+minutes. When upstream changes a file under `.github/workflows`, GitHub
+refuses the push made with the workflow's own token: set the `SYNC_TOKEN`
+repository secret to a fine-grained personal access token for this
+repository with the "Contents" and "Workflows" permissions set to "Read
+and write".
+
 `shell/_headers` lets browsers keep the core pack and the files fetched on
 demand without asking the server again on later visits: the pack's name
 carries its content hash and the other files are requested with
